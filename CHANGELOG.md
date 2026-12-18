@@ -1,5 +1,14 @@
 # Perubahan kisi-convert
 
+## 0.4.1 (19 Des 2026)
+
+- **Model 27B (Qwen3.5-27B dan turunannya) bisa dikonversi.** Pembaca referensi `vendor/ref/kisi_ref.py` disalin dari
+  kisi-format commit `1e794b8` (spesifikasi 4.3.4): di berkas minor 3, `heads` tidak harus membagi `dim` (aturan H06,
+  bagian 12). Sebelumnya konversi gagal dengan `H06: heads does not divide dim` (`dim` 5120, 24 head berukuran 256).
+- Diuji pada Qwen3.8-27B 4-bit (Apple M1 Max 64 GB): 2180 tensor sama byte dengan sumber, visi ikut, 15,0 GB; di
+  bihaba-serve (pembaca KISI 4.3.4) token identik dengan folder MLX 9/9, decode +1,0 %.
+- Berkas yang ditulis 0.4.0 tidak berubah; 90 cek tetap lulus.
+
 ## 0.4.0 (19 Des 2026)
 
 Arsip Zenodo: https://doi.org/10.5281/zenodo.25386188
