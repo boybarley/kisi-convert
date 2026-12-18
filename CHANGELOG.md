@@ -1,0 +1,56 @@
+# Perubahan kisi-convert
+
+## 0.3.2 (18 Des 2026)
+
+- Rilis publik pertama, dengan nama baru **kisi-convert** (sebelumnya bihaba-convert): hasilnya format terbuka yang
+  bisa dipakai engine apa pun. Perintah, teks keluaran, folder sementara dan skrip uji ikut berganti nama; logika
+  konversi tidak berubah.
+- `--state` menolak sumber selain Qwen3.5 dan Qwen3.5-MoE sebelum menulis apa pun (misalnya Qwen3 padat, yang tidak
+  dijalankan bihaba-kisi). Qwen3.5-MoE memakai lapis `qdelta`/`qattn`, jadi konvensi state KISI 4.3 berlaku dan
+  engine menerimanya; state MoE belum dibuktikan pada model asli.
+- Uji paket: 80 cek (1 baru).
+
+## 0.3.1 (18 Des 2026)
+
+- Baris `Jalan di bihaba-serve` mengenal batas engine lain yang dilaporkan bihaba-serve (17 dan 18 Des 2026), di
+  `lihat`, konversi dan `periksa`: head_dim selain 256; RoPE linear, atau YaRN dengan `truncate` mati; MoE tanpa
+  expert bersama atau tanpa `norm_topk`; ekstensi Qwen4 di profil family 3 (hanya dari berkas). RoPE dibaca dari blok
+  profil versi 2, atau dari `config.json` tertanam untuk profil versi 1, seperti engine. Contoh mini `mlx_moe`
+  (head_dim 128) kini `belum`, sama dengan penolakan engine pada 17 Des.
+- Uji paket: 79 cek (23 baru; varian RoPE dan MoE dibuat dari contoh mini dengan mengubah `config.json`).
+
+## 0.3.0 (18 Des 2026)
+
+- `--state persona.json`: tanam state prompt sistem (KISI 4.3 bagian 6) yang dihitung `bihaba-kisi --state-export`
+  dari id prompt sistem yang sama dengan server. Berkas ditulis dua kali; tulisan kedua harus punya `value_root` dan
+  tensor model yang sama byte dengan yang pertama, dan setiap state harus `ok` menurut pembaca acuan.
+- `--selftest`: tanam uji diri (bagian 19) dengan acuan numpy float32 dari nilai berkas itu sendiri. Entri `chat`
+  hanya ditanam bila templat Jinja di berkas memberi teks yang sama dengan server.
+- `--uji-engine`: sesudah konversi, muat dan jalankan berkas di `bihaba-kisi` (8 token, cek kelas 1 setiap state,
+  uji diri). Baris `Jalan di bihaba-serve: ya, terbukti`.
+- `--serve FOLDER` (atau `$BIHABA_SERVE_HOME`, atau `~/bihaba-serve`) untuk tiga opsi di atas.
+- Keluaran konversi mencetak apakah tokenizer dan templat tertanam (satu berkas) dan bahwa semua tensor rata 64 byte.
+- Uji logit dan uji diri memuat acuan numpy dengan setiap tensor di memori rata 64 byte. Di macOS numpy memakai
+  Accelerate, yang bisa memberi hasil beberapa ulp berbeda menurut perataan alamat; dulu itu membuat uji presisi
+  asli gagal (selisih 3,5e-7) padahal semua tensor sama byte.
+- `mac/bukti_serve.py`: bukti lima fitur di Mac dengan kriteria yang ditetapkan sebelum mengukur.
+- Uji paket: 56 cek (6 baru untuk state dan uji diri, dengan engine pengganti yang menulis state benar strukturnya).
+
+## 0.2.0 (18 Des 2026)
+
+- Baris `Jalan di bihaba-serve: ya / belum (alasan)` di `lihat`, konversi dan `periksa`, mengikuti tabel tinjauan
+  bihaba-serve 18 Des 2026. Konversi tetap jalan; berkas yang "belum" tetap sah. Juga ada di keluaran `--json`
+  (`bihaba_serve`).
+- `vendor/` sekarang disalin dari kisi-format commit 1ec7d32 (spesifikasi KISI 4.3.2, doi:10.5281/zenodo.25334537),
+  dengan jalur yang sama seperti di repo. `ref_qwen35.py` membawa kepala SPDX dan baris atribusi transformers
+  5.27.1; NOTICE mencatatnya.
+- Keluaran menyebut KISI 4.3.2 (aturan sama dengan 4.3.0).
+- Perbaikan: cek nilai QPACK menolak `--presisi q5`, `q6` dan `q8` dari sumber BF16, karena batasnya tidak
+  memperhitungkan pembulatan skala dan bias ke BF16. Batas per elemen sekarang memperhitungkannya.
+- Cek MTP `--mtp-dari` dipindah ke dalam `kisi-convert` (sebelumnya dari `alat/cek_salin_mlx.py`, yang tidak ada di
+  kisi-format).
+- Uji paket: 50 cek (sebelumnya 35), termasuk baris bihaba-serve, q5/q6/q8 dari BF16, dan sabotase nilai QPACK.
+
+## 0.1.0 (17 Des 2026)
+
+- Rilis pertama: `lihat`, konversi HF dan MLX, `periksa`, `uji`; 35 cek dengan model mini.

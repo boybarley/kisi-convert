@@ -1,0 +1,21 @@
+kisi-convert (konversi model dari luar ke format KISI)
+Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+vendor/ berisi kode dari repo kisi-format (https://github.com/boybarley/kisi-format, commit 1ec7d32,
+doi:10.5281/zenodo.25334537), Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh, Apache License 2.0.
+Asal dan SHA-256 tiap berkas ada di vendor/ASAL.txt.
+
+vendor/contoh/alat/ref_qwen35.py menerapkan ulang forward pass model teks Qwen3.5 dalam numpy. Rumusnya
+mengikuti, dan komentarnya menyebut nomor baris, transformers 5.27.1
+(src/transformers/models/qwen3_5/modeling_qwen3_5.py), Copyright 2025 The Qwen Team and The HuggingFace Inc.
+team, Apache License 2.0.
+
+Karya pihak ketiga lain yang dirujuk (gagasan dan tata letak publik saja; tidak ada kode yang disalin):
+  - safetensors — Apache License 2.0 (Hugging Face)
+  - MLX, mlx-lm — MIT License (Apple); tata letak kuantisasi MLX dibaca dan ditulis sama byte
+  - arsitektur model Qwen3 / Qwen3.5 — Apache License 2.0 (Alibaba Qwen team); tidak ada bobot yang dibawa
+
+Model yang dikonversi dengan alat ini tetap berlisensi model asalnya. Alat ini tidak membawa bobot pihak
+ketiga; model mini di uji/ dibuat acak oleh uji/buat_contoh.py.

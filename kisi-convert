@@ -1,0 +1,1353 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh
+"""kisi-convert: model dari luar (Hugging Face, MLX) -> satu berkas KISI, dalam satu perintah.
+
+    kisi-convert lihat   SUMBER                       apa isinya, didukung atau tidak (tidak menulis apa pun)
+    kisi-convert SUMBER  KELUAR.kisi4 [opsi]          konversi, lalu cek isi
+    kisi-convert periksa BERKAS.kisi4                 cek berkas KISI yang sudah ada
+    kisi-convert uji     SUMBER BERKAS.kisi4          bandingkan logit sumber dan berkas KISI (Qwen3.5, numpy)
+
+SUMBER: folder Hugging Face (config.json + *.safetensors; Qwen3.5 dan Qwen3 padat) atau folder MLX (mlx_lm,
+terkuantisasi; Qwen3.5, Qwen3.5-MoE, Qwen3). GGUF belum.
+
+Opsi konversi:
+  --presisi asli|q2|q3|q4|q5|q6|q8   asli (bawaan) = bobot disalin byte demi byte; qN = kuantisasi QPACK N bit
+                                     (hanya untuk folder HF; folder MLX sudah terkuantisasi dan disalin apa adanya)
+  --grup 32|64|128                   ukuran grup QPACK (bawaan 64)
+  --profil 1|2                       2 (bawaan) = KISI 4.3 (spek 4.3.2); 1 = KISI 4.2 untuk pembaca lama
+  --visi buang|bawa                  menara visi ikut atau tidak (bawaan buang: engine KISI saat ini teks saja)
+  --kartu kartu.json                 isian kartu asal-usul tambahan (menimpa isian otomatis)
+  --nama NAMA, --pembuat TEKS        nama model dan pengemas di kartu asal-usul
+  --mtp-dari FOLDER_HF               (MLX) ambil kepala MTP dari folder HF asli
+  --shard GB                         (MLX) bagi muatan ke berkas shard
+  --uji                              setelah konversi, jalankan juga uji logit (Qwen3.5 dari folder HF)
+  --state persona.json               tanam state prompt sistem (KISI 4.3 bagian 6) yang dihitung engine bihaba-kisi:
+                                     {"persona": [{"nama": "toko", "sistem": "teks prompt sistem"}, ...]}
+  --selftest                         tanam uji diri (bagian 19): prompt chat + 16 token greedy dengan logit acuan
+                                     float32 dari nilai berkas itu sendiri (Qwen3.5 padat sampai 4 miliar parameter)
+  --uji-engine                       sesudah ditulis, muat berkas di bihaba-kisi dan jalankan: 8 token, cek state
+                                     (kelas 1), uji diri bila ada
+  --serve FOLDER                     folder bihaba-serve (build/bihaba-kisi dan python/); bawaan $BIHABA_SERVE_HOME
+                                     atau ~/bihaba-serve. Dipakai oleh --state, --selftest dan --uji-engine
+  --timpa                            boleh menimpa keluaran yang sudah ada
+  --json BERKAS                      tulis ringkasan mesin-baca ke BERKAS
+
+Keluaran ditulis dulu di folder sementara di sebelahnya, diperiksa (aturan format, SHA-256 setiap tensor, setiap
+tensor dibandingkan dengan sumbernya), lalu baru dipindah ke nama akhirnya. Kalau satu cek gagal, tidak ada berkas
+keluaran yang muncul. Kode keluar: 0 lulus, 1 gagal, 2 salah pakai.
+
+lihat, konversi dan periksa juga mencetak "Jalan di bihaba-serve: ya / belum (alasan)": apakah engine bihaba-kisi
+saat ini bisa memuat berkasnya. Berkas yang "belum" tetap sah menurut spek dan tetap ditulis.
+"""
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+VERSI = "0.3.2"
+SPEK_TEKS = "4.3.2"          # teks spek KISI 4.3 yang berlaku (aturan sama dengan 4.3.0), doi:10.5281/zenodo.25334537
+ASAL_VENDOR = "kisi-format 1ec7d32"
+SINI = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
+for _d in ("ref", "konverter", os.path.join("contoh", "alat")):
+    sys.path.insert(0, os.path.join(SINI, "vendor", _d))
+
+import kisi_ref  # noqa: E402
+import kisi_konversi  # noqa: E402
+from kisi_konversi import (AWALAN_MTP, AWALAN_VISI, BERKAS_IKUT, PETA_LAPIS, Gagal, inti_mtp,  # noqa: E402
+                           inti_visi)
+
+SPEK = {1: "4.2", 2: "4.3"}
+BITS_OK = (2, 3, 4, 5, 6, 8)
+LISENSI_TERBATAS = ("other", "unknown", "cc-by-nc", "nc", "openrail", "llama", "gemma", "research", "non-commercial",
+                    "noncommercial", "qwen-research")
+
+
+class Salah(Exception):
+    """Salah pakai (kode keluar 2)."""
+
+
+# ----------------------------------------------------------------------------- bantuan cetak
+
+def ukuran(n):
+    for s, b in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= b:
+            return ("%.1f %s" % (n / b, s)).replace(".", ",")
+    return "%d byte" % n
+
+
+def juta(n):
+    if n >= 1e9:
+        return ("%.2f miliar" % (n / 1e9)).replace(".", ",")
+    return ("%.1f juta" % (n / 1e6)).replace(".", ",")
+
+
+def tulis_json(path, obj):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+        f.write("\n")
+
+
+# ----------------------------------------------------------------------------- deteksi sumber
+
+def header_safetensors(path):
+    """{nama: (dtype, bentuk)} dari header saja (berkas tidak tepercaya: ukuran header dibatasi)."""
+    with open(path, "rb") as f:
+        b = f.read(8)
+        if len(b) < 8:
+            raise Gagal("%s terlalu kecil" % path)
+        n = struct.unpack("<Q", b)[0]
+        if n > 100 << 20:
+            raise Gagal("%s: header safetensors tidak sah" % path)
+        hdr = json.loads(f.read(n).decode("utf-8"))
+    return {k: (v["dtype"], list(v["shape"])) for k, v in hdr.items() if k != "__metadata__"}
+
+
+def lisensi_dari_folder(folder):
+    """(lisensi, asal) dari baris 'license:' di front matter README.md, atau dari keberadaan LICENSE."""
+    p = os.path.join(folder, "README.md")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8", errors="replace") as f:
+            teks = f.read(64 << 10)
+        if teks.startswith("---"):
+            ujung = teks.find("\n---", 3)
+            for baris in teks[3:ujung if ujung > 0 else len(teks)].splitlines():
+                if baris.strip().lower().startswith("license:"):
+                    v = baris.split(":", 1)[1].strip().strip("'\"")
+                    if v:
+                        return v, "README.md"
+    for nm in ("LICENSE", "LICENSE.txt", "LICENSE.md"):
+        if os.path.isfile(os.path.join(folder, nm)):
+            return None, nm
+    return None, None
+
+
+def base_model_dari_readme(folder):
+    p = os.path.join(folder, "README.md")
+    if not os.path.isfile(p):
+        return None
+    with open(p, encoding="utf-8", errors="replace") as f:
+        teks = f.read(64 << 10)
+    if not teks.startswith("---"):
+        return None
+    ujung = teks.find("\n---", 3)
+    baris = teks[3:ujung if ujung > 0 else len(teks)].splitlines()
+    for i, b in enumerate(baris):
+        if b.strip().startswith("base_model:"):
+            v = b.split(":", 1)[1].strip().strip("'\"")
+            if v:
+                return v
+            if i + 1 < len(baris) and baris[i + 1].strip().startswith("- "):
+                return baris[i + 1].strip()[2:].strip("'\"")
+    return None
+
+
+def lihat(sumber):
+    """Kenali SUMBER tanpa menulis apa pun. Mengembalikan dict ringkasan (selalu, juga bila tidak didukung)."""
+    r = {"sumber": os.path.abspath(sumber), "didukung": False}
+    if os.path.isfile(sumber):
+        with open(sumber, "rb") as f:
+            magic = f.read(8)
+        if magic[:4] == b"GGUF":
+            r.update(jenis="gguf", alasan="GGUF belum didukung. Pakai folder safetensors model yang sama "
+                                          "(Hugging Face) atau checkpoint MLX.")
+        elif magic == kisi_ref.MAGIC:
+            r.update(jenis="kisi", alasan="Ini sudah berkas KISI. Pakai: kisi-convert periksa %s" % sumber)
+        elif sumber.endswith(".safetensors"):
+            r.update(jenis="safetensors", alasan="Beri foldernya (yang berisi config.json), bukan satu berkas "
+                                                 ".safetensors.")
+        else:
+            r.update(jenis="tidak dikenal", alasan="Bukan folder model, GGUF, atau KISI.")
+        return r
+    if not os.path.isdir(sumber):
+        r.update(jenis="tidak ada", alasan="%s tidak ditemukan" % sumber)
+        return r
+    cfg_p = os.path.join(sumber, "config.json")
+    berkas_st = sorted(f for f in os.listdir(sumber) if f.endswith(".safetensors"))
+    if not os.path.isfile(cfg_p) or not berkas_st:
+        gguf = [f for f in os.listdir(sumber) if f.endswith(".gguf")]
+        r.update(jenis="folder", alasan="GGUF belum didukung." if gguf and not berkas_st else
+                 "Folder harus berisi config.json dan *.safetensors.")
+        return r
+    with open(cfg_p, encoding="utf-8") as f:
+        cfg = json.load(f)
+    tensors, total = {}, 0
+    for nm in berkas_st:
+        tensors.update(header_safetensors(os.path.join(sumber, nm)))
+        total += os.path.getsize(os.path.join(sumber, nm))
+    q = cfg.get("quantization") or cfg.get("quantization_config")
+    ada_skala = any(n.endswith(".scales") for n in tensors)
+    mlx = isinstance(q, dict) and ada_skala or (ada_skala and any(t[0] == "U32" for t in tensors.values()))
+    c = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    mt = c.get("model_type", "") or cfg.get("model_type", "")
+    moe = bool(c.get("num_experts") or c.get("num_local_experts")) or "moe" in mt
+    bits = int(q.get("bits", 0)) if isinstance(q, dict) else 0
+    nparam, dtypes = 0, {}
+    for nmt, (dt, sh) in tensors.items():
+        if nmt.endswith((".scales", ".biases")) and mlx:
+            continue
+        n = 1
+        for s in sh:
+            n *= s
+        if dt == "U32" and bits:
+            n = n * 32 // bits
+        nparam += n
+        dtypes[dt] = dtypes.get(dt, 0) + 1
+    lis, lis_asal = lisensi_dari_folder(sumber)
+    r.update(jenis="mlx" if mlx else "hf", model_type=mt, moe=moe, parameter=nparam, ukuran_byte=total,
+             shard=len(berkas_st), tensor=len(tensors), dtype=dtypes,
+             mtp=sum(1 for n in tensors if inti_mtp(n) is not None),
+             visi=sum(1 for n in tensors if inti_visi(n) is not None),
+             lisensi=lis, lisensi_asal=lis_asal, base_model=base_model_dari_readme(sumber),
+             berkas_ikut=[n for n in BERKAS_IKUT + ("special_tokens_map.json",)
+                          if os.path.isfile(os.path.join(sumber, n))])
+    if mlx:
+        r["kuantisasi"] = {"bits": bits, "grup": int(q.get("group_size", 0)) if isinstance(q, dict) else 0}
+    try:
+        if mlx:
+            ok = mt.startswith("qwen3_5") or mt == "qwen3"
+            if not ok:
+                raise Gagal('model_type "%s" belum didukung untuk MLX (qwen3, qwen3_5, qwen3_5_moe)' % mt)
+            keluarga = "Qwen3.5-MoE" if moe else ("Qwen3 padat" if mt == "qwen3" else "Qwen3.5")
+        else:
+            if moe:
+                raise Gagal("folder HF MoE belum didukung; konversi dulu ke MLX (mlx_lm.convert) lalu pakai folder "
+                            "MLX itu")
+            p, _ = kisi_konversi.profil_dari_config(cfg)
+            keluarga = "Qwen3 padat" if p["family"] == 2 else "Qwen3.5"
+        r.update(didukung=True, keluarga=keluarga)
+        fam = 2 if keluarga == "Qwen3 padat" else (3 if keluarga == "Qwen3.5-MoE" else 1)
+        prediksi = []
+        for nmt, (dt, sh) in tensors.items():
+            if inti_visi(nmt) is not None:
+                continue                                   # --visi buang (bawaan)
+            qb = qg = None
+            if mlx and dt == "U32":
+                dasar = nmt[:-len(".weight")] if nmt.endswith(".weight") else nmt
+                o = q.get(dasar) if isinstance(q, dict) else None
+                o = o if isinstance(o, dict) else (q if isinstance(q, dict) else {})
+                dt, qb, qg = "QPACK", int(o.get("bits", bits)), int(o.get("group_size", 0))
+            prediksi.append((nmt, dt, sh, qb, qg))
+        r["bihaba_serve"] = {"jalan": None, "alasan": jalan_di_serve(fam, prediksi, 0, fitur_serve_config(cfg, moe)),
+                             "untuk": "--presisi asli"}
+        r["bihaba_serve"]["jalan"] = not r["bihaba_serve"]["alasan"]
+    except Gagal as e:
+        r["alasan"] = str(e)
+    return r
+
+
+def cetak_lihat(r):
+    print("Sumber   : %s" % r["sumber"])
+    if r.get("jenis") not in ("hf", "mlx"):
+        print("Jenis    : %s" % r.get("jenis"))
+        print("Hasil    : TIDAK DIDUKUNG. %s" % r.get("alasan", ""))
+        return
+    jenis = "folder Hugging Face (safetensors)" if r["jenis"] == "hf" else \
+        "checkpoint MLX %d bit, grup %d" % (r["kuantisasi"]["bits"], r["kuantisasi"]["grup"])
+    print("Jenis    : %s, model_type %s" % (jenis, r["model_type"] or "?"))
+    print("Isi      : %s parameter, %d tensor (%s), %s dalam %d berkas" % (
+        juta(r["parameter"]), r["tensor"], ", ".join("%s %d" % kv for kv in sorted(r["dtype"].items())),
+        ukuran(r["ukuran_byte"]), r["shard"]))
+    print("Tambahan : MTP %d tensor, visi %d tensor; ikut disimpan: %s" % (
+        r["mtp"], r["visi"], ", ".join(r["berkas_ikut"]) or "-"))
+    if r.get("lisensi"):
+        print("Lisensi  : %s (dari %s)" % (r["lisensi"], r["lisensi_asal"]))
+    elif r.get("lisensi_asal"):
+        print("Lisensi  : ada berkas %s, jenisnya tidak tertulis di README.md; baca dulu" % r["lisensi_asal"])
+    else:
+        print("Lisensi  : TIDAK DITEMUKAN di folder. Pastikan sendiri sebelum membagikan hasilnya.")
+    if r["didukung"]:
+        print("Hasil    : DIDUKUNG (%s)" % r["keluarga"])
+        sv = r.get("bihaba_serve") or {}
+        print(baris_serve(sv.get("alasan"), "" if r["jenis"] == "mlx" else " [untuk --presisi asli]"))
+    else:
+        print("Hasil    : TIDAK DIDUKUNG. %s" % r.get("alasan", ""))
+
+
+# ----------------------------------------------------------------------------- jalan di bihaba-serve
+
+# Batas engine bihaba-kisi (bihaba-serve), dari tabel tinjauan bihaba-serve 18 Des 2026. Ini bukan aturan format:
+# berkas yang ditolak di sini tetap sah dan tetap ditulis. Ganti fungsi ini bila bihaba-serve menyediakan aturannya.
+SERVE_KELUARGA = (1, 3, "qwen35", "qwen_moe_hybrid")
+SERVE_QBITS = (2, 3, 4, 8)
+SERVE_QGRUP = (32, 64)
+SERVE_DTYPE_MATRIKS = ("BF16", "Q8_0", "QPACK")
+
+
+SERVE_HEAD_DIM = 256
+EKSTENSI_QWEN4 = (("hc_count", "hc"), ("ple_dim", "PLE"), ("ngram_size", "n-gram"), ("ix_heads", "indexer"),
+                  ("output_gate", "output gate"))
+
+
+def jalan_di_serve(keluarga, tensor, shard=0, fitur=None):
+    """tensor: iterable (nama, dtype, bentuk, qbits, qgrup). fitur: dict dari fitur_serve_* (head_dim, rope,
+    yarn_truncate, moe, ekstensi). Mengembalikan daftar alasan; kosong = jalan. Batas engine bihaba-kisi menurut
+    bihaba-serve, 17 dan 18 Des 2026."""
+    alasan = []
+    fitur = fitur or {}
+    if keluarga not in SERVE_KELUARGA:
+        alasan.append("profil family %s belum didukung, hanya 1 dan 3"
+                      % {"qwen3": 2}.get(keluarga, keluarga))
+    bits, grup, mat = set(), set(), set()
+    for nama, dt, bentuk, qb, qg in tensor:
+        if dt == "QPACK":
+            if qb not in SERVE_QBITS:
+                bits.add(qb)
+            if qg not in SERVE_QGRUP:
+                grup.add(qg)
+        elif len(bentuk or ()) >= 2 and dt not in SERVE_DTYPE_MATRIKS and not nama.endswith((".scales", ".biases")):
+            mat.add(dt)
+    if bits:
+        alasan.append("QPACK %s-bit belum didukung, hanya 2/3/4/8" % "/".join(str(b) for b in sorted(bits)))
+    if grup:
+        alasan.append("grup %s belum didukung, hanya 32/64" % "/".join(str(g) for g in sorted(grup)))
+    if shard:
+        alasan.append("model ber-shard belum didukung")
+    if mat:
+        alasan.append("matriks %s belum didukung, hanya BF16, Q8_0 dan QPACK" % "/".join(sorted(mat)))
+    hd = fitur.get("head_dim")
+    if hd is not None and hd != SERVE_HEAD_DIM:
+        alasan.append("head_dim %s belum didukung, hanya %d" % (hd, SERVE_HEAD_DIM))
+    rope = fitur.get("rope")
+    if rope == "linear":
+        alasan.append("RoPE linear belum didukung")
+    elif rope == "yarn" and not fitur.get("yarn_truncate", True):
+        alasan.append("RoPE YaRN dengan truncate mati belum didukung")
+    elif rope not in (None, "default", "yarn"):
+        alasan.append("RoPE %s belum didukung" % rope)
+    moe = fitur.get("moe")
+    if moe:
+        if not moe.get("shared_ffn"):
+            alasan.append("MoE tanpa expert bersama belum didukung")
+        if not moe.get("norm_topk"):
+            alasan.append("MoE tanpa norm_topk belum didukung")
+    if fitur.get("ekstensi"):
+        alasan.append("ekstensi Qwen4 (%s) belum didukung" % ", ".join(fitur["ekstensi"]))
+    return alasan
+
+
+def fitur_serve_config(cfg, moe):
+    """head_dim, RoPE dan MoE dari config.json sumber, dibaca seperti konverter membacanya."""
+    c = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else cfg
+    heads = c.get("num_attention_heads") or 1
+    hd = c.get("head_dim") or (c.get("hidden_size") or 0) // max(heads, 1)
+    rope = kisi_konversi.rope_dari_config(cfg)
+    f = {"head_dim": int(hd), "rope": rope["type"], "yarn_truncate": bool(rope["truncate"])}
+    if moe:
+        f["moe"] = {"shared_ffn": int(c.get("shared_expert_intermediate_size") or 0),
+                    "norm_topk": bool(c.get("norm_topk_prob", True))}
+    return f
+
+
+def fitur_serve_kisi(k):
+    """head_dim, RoPE dan MoE dari profil berkas. Profil versi 1 tidak membawa RoPE; engine membacanya dari
+    config.json tertanam, jadi begitu juga di sini (tanpa config.json: RoPE dasar)."""
+    p = k.profile or {}
+    f = {"head_dim": p.get("head_dim")}
+    if "rope_type" in p:
+        f["rope"] = p["rope_type"]
+        f["yarn_truncate"] = bool(p.get("yarn_truncate", 1))
+    elif "config.json" in (k.files or {}):
+        try:
+            rope = kisi_konversi.rope_dari_config(json.loads(k.file("config.json")))
+            f["rope"], f["yarn_truncate"] = rope["type"], bool(rope["truncate"])
+        except (Gagal, ValueError, AttributeError) as e:
+            f["rope"] = "tidak terbaca (%s)" % e
+    if p.get("family") == "qwen_moe_hybrid":
+        f["moe"] = {"shared_ffn": p.get("shared_ffn"), "norm_topk": p.get("norm_topk")}
+        f["ekstensi"] = [nama for kunci, nama in EKSTENSI_QWEN4 if p.get(kunci)] + (
+            ["PLE"] if p.get("ple_layers") and not p.get("ple_dim") else [])
+    return f
+
+
+def serve_dari_kisi(k):
+    t = [(n, x["dtype"], x.get("shape"), x.get("qbits"), x.get("qgroup")) for n, x in k.tensors.items()]
+    return jalan_di_serve((k.profile or {}).get("family"), t, len(_nama_shard(k)), fitur_serve_kisi(k))
+
+
+def baris_serve(alasan, catatan=""):
+    return "Jalan di bihaba-serve: %s%s" % ("ya" if not alasan else "belum (%s)" % "; ".join(alasan), catatan)
+
+
+# ----------------------------------------------------------------------------- kartu asal-usul
+
+def kartu_otomatis(r, presisi, visi, args):
+    k = {"source_name": os.path.basename(os.path.normpath(r["sumber"])),
+         "source_format": "mlx" if r["jenis"] == "mlx" else "safetensors",
+         "converted_with": "kisi-convert %s" % VERSI}
+    if r.get("lisensi"):
+        k["license"] = r["lisensi"]
+    if r.get("base_model"):
+        k["base_model"] = r["base_model"]
+    if args.get("nama"):
+        k["name"] = args["nama"]
+    if args.get("pembuat"):
+        k["packaged_by"] = args["pembuat"]
+    bagian = []
+    if r["jenis"] == "mlx":
+        bagian.append("Format conversion only: MLX-quantized weights copied byte for byte (no requantization)")
+    elif presisi == "asli":
+        bagian.append("Format conversion only: weights copied byte for byte from the original safetensors")
+    else:
+        bagian.append("Weights quantized to QPACK %s-bit (affine, group %d) from the original safetensors"
+                      % (presisi[1:], args["grup"]))
+    if r["visi"]:
+        bagian.append("vision encoder %s" % ("carried unchanged" if visi == "bawa" else "left out (text only)"))
+    bagian.append("config, tokenizer and chat template embedded unchanged; no training or merging")
+    k["changes"] = "; ".join(bagian) + "."
+    k["trained_by_packager"] = False
+    return k
+
+
+# ----------------------------------------------------------------------------- cek isi
+
+def _sha(b):
+    return hashlib.sha256(b).digest()
+
+
+def _sumber_hf_untuk(n, src):
+    """Nama tensor KISI -> nama tensor di folder HF (awalan apa pun), atau None."""
+    if n.startswith("mtp."):
+        for aw in AWALAN_MTP:
+            if aw + n in src:
+                return aw + n
+        return None
+    if n.startswith("visual."):
+        for aw in AWALAN_VISI:
+            if aw + n[len("visual."):] in src:
+                return aw + n[len("visual."):]
+        return None
+    if n == "emb":
+        akhir = "embed_tokens.weight"
+    elif n == "norm_akhir":
+        akhir = "norm.weight"
+    elif n == "kepala":
+        for aw in ("", "language_model.", "model.language_model."):
+            if aw + "lm_head.weight" in src:
+                return aw + "lm_head.weight"
+        return None
+    elif n.startswith("L") and "." in n:
+        l, kk = n[1:].split(".", 1)
+        hf = dict(PETA_LAPIS).get(kk)
+        if not l.isdigit() or hf is None:
+            return None
+        akhir = "layers.%s.%s" % (l, hf)
+    else:
+        return None
+    for aw in ("model.language_model.", "model.", "language_model.model.", ""):
+        if aw + akhir in src:
+            return aw + akhir
+    return None
+
+
+def cek_hf(k, folder, presisi):
+    """Setiap tensor KISI dibandingkan dengan tensor sumbernya. Presisi asli: SHA-256 byte sama.
+    QPACK: nilai hasil dekuantisasi (spek 5.6, kisi_ref) dekat nilai sumber. Batas per elemen:
+      1,05 s  (pembulatan ke kisi + penyesuaian skala gaya mx.quantize, sampai sekitar 1 langkah)
+    + e |v - b| + e |b|  (skala s dan bias b disimpan dibulatkan ke dtype-nya; e = 2^-8 BF16, 2^-11 F16, 2^-24 F32)."""
+    src = kisi_konversi.baca_safetensors(folder)
+    masalah, sama, nilai_ok, dipakai = [], 0, 0, set()
+    galat_maks = per_batas_maks = 0.0
+    eps = {"BF16": 2.0 ** -8, "F16": 2.0 ** -11, "F32": 2.0 ** -24}
+    for n, t in sorted(k.tensors.items()):
+        if n.endswith((".scales", ".biases")) or n == "rope.inv_freq":
+            continue
+        s = _sumber_hf_untuk(n, src)
+        if s is None:
+            masalah.append("tensor KISI tanpa sumber: %s" % n)
+            continue
+        dipakai.add(s)
+        dt, sh, data = src[s]
+        if t["dtype"] == "QPACK":
+            import numpy as np
+            x = kisi_konversi._ke_f32(dt, data).reshape(-1, sh[-1])
+            v = np.asarray(k.values(n), np.float32).reshape(x.shape)
+            g = t["qgroup"]
+            rata = lambda a: np.repeat(np.asarray(a, np.float64).reshape(x.shape[0], -1), g, axis=1)
+            langkah = np.abs(rata(k.values(n + ".scales")))
+            bias = rata(k.values(n + ".biases"))
+            e_s = eps.get(k.tensors[n + ".scales"]["dtype"], 2.0 ** -8)
+            e_b = eps.get(k.tensors[n + ".biases"]["dtype"], 2.0 ** -8)
+            galat = np.abs(x.astype(np.float64) - v)
+            batas = 1.05 * langkah + e_s * np.abs(v - bias) + e_b * np.abs(bias) + 2.0 ** -20 * np.abs(v) + 1e-30
+            r = float((galat / np.maximum(langkah, 1e-30)).max())
+            rb = float((galat / batas).max())
+            galat_maks = max(galat_maks, r)
+            per_batas_maks = max(per_batas_maks, rb)
+            if rb <= 1.0:
+                nilai_ok += 1
+            else:
+                masalah.append("nilai QPACK terlalu jauh dari sumber: %s (%.3g langkah, %.3g kali batas)" % (n, r, rb))
+        elif _sha(bytes(k.raw(n))) == _sha(data) and t["dtype"] == dt:
+            sama += 1
+        else:
+            masalah.append("byte beda dengan sumber: %s <- %s" % (n, s))
+    if "rope.inv_freq" not in k.tensors:
+        masalah.append("rope.inv_freq tidak ada")
+    tie = bool((k.profile or {}).get("tie"))
+    tidak_ikut = {}
+    for s in sorted(set(src) - dipakai):
+        if inti_visi(s) is not None:
+            grup = "visi"
+        elif s.endswith("lm_head.weight") and tie:
+            grup = "lm_head (diikat ke embedding)"
+        elif inti_mtp(s) is not None and k.minor < 2:
+            grup = "mtp (minor 1 tidak membawanya)"
+        else:
+            grup = None
+            masalah.append("tensor sumber hilang: %s" % s)
+        if grup:
+            tidak_ikut[grup] = tidak_ikut.get(grup, 0) + 1
+    return {"tensor_byte_sama": sama, "tensor_qpack_dalam_batas": nilai_ok,
+            "galat_qpack_maks_langkah": round(galat_maks, 4), "galat_qpack_maks_per_batas": round(per_batas_maks, 4),
+            "tidak_ikut": tidak_ikut}, masalah
+
+
+def cek_mlx(k, folder, mtp_dari=None):
+    """Setiap tensor safetensors MLX harus ada di KISI dengan byte yang sama (pembaca 4.3)."""
+    from mlx_ke_kisi import Sumber, nama_kisi
+    src = Sumber(folder)
+    tie = bool((k.profile or {}).get("tie"))
+    kartu = k.provenance if isinstance(getattr(k, "provenance", None), dict) else {}
+    visi_dibawa = bool((kartu.get("visi") or {}).get("carried"))
+    sama, masalah, dipakai, tidak_ikut = 0, [], set(), {}
+    for nama, (dt, bentuk, mv, _) in sorted(src.peta.items()):
+        if inti_visi(nama) is not None and not visi_dibawa:
+            tidak_ikut["visi"] = tidak_ikut.get("visi", 0) + 1
+            continue
+        dasar, sfx = nama, ""
+        for akh in (".weight", ".scales", ".biases"):
+            if nama.endswith(akh):
+                dasar, sfx = nama[:-len(akh)], akh
+                break
+        r = nama_kisi(dasar) if sfx or inti_visi(nama) is None else (inti_visi(nama), -1)
+        if r is None and sfx == "":
+            r = nama_kisi(nama)
+        if r is None:
+            masalah.append("tensor sumber tidak dikenal: %s" % nama)
+            continue
+        if r[0] == "kepala" and tie:
+            tidak_ikut["lm_head (diikat ke embedding)"] = tidak_ikut.get("lm_head (diikat ke embedding)", 0) + 1
+            continue
+        nk = r[0] + (sfx if sfx in (".scales", ".biases") else "")
+        if nk not in k.tensors:
+            masalah.append("tensor sumber hilang di KISI: %s -> %s" % (nama, nk))
+            continue
+        dipakai.add(nk)
+        if _sha(mv) == _sha(bytes(k.raw(nk))):
+            sama += 1
+        else:
+            masalah.append("byte beda dengan sumber: %s -> %s" % (nama, nk))
+    src.tutup()
+    if mtp_dari:
+        masalah += cek_mtp_hf(k, mtp_dari, dipakai)
+    sisa = sorted(set(k.tensors) - dipakai - {"rope.inv_freq"})
+    masalah += ["tensor KISI tanpa sumber: %s" % n for n in sisa]
+    return {"tensor_byte_sama": sama, "tidak_ikut": tidak_ikut}, masalah
+
+
+def cek_mtp_hf(k, folder_hf, dipakai):
+    """Tensor mtp.* yang konverter ambil dari folder HF (--mtp-dari): QPACK == mx.quantize (bila mlx ada; selain itu
+    kuantisasi numpy konverter), norm == w + 1 (bila norm_plus_one 0), tensor lain sama byte."""
+    import numpy as np
+    from kisi_konversi import _ke_f32, baca_safetensors, ke_qpack
+    from mlx_ke_kisi import norm_mtp
+    try:
+        import mlx.core as mx
+    except ImportError:
+        mx = None
+    hf = baca_safetensors(folder_hf)
+    npo = (k.profile or {}).get("norm_plus_one")
+    masalah, n_ok, n = [], 0, 0
+    mxdt = {"BF16": "bfloat16", "F16": "float16", "F32": "float32"}
+    for nama in sorted(hf):
+        inti = inti_mtp(nama)
+        if inti is None:
+            continue
+        n += 1
+        dt, bentuk, data = hf[nama]
+        if inti not in k.tensors:
+            masalah.append("mtp dari HF tidak ada di KISI: " + inti)
+            continue
+        t = k.tensors[inti]
+        if t["dtype"] == "QPACK":
+            b, g = t["qbits"], t["qgroup"]
+            if mx is not None:
+                w = mx.array(_ke_f32(dt, data).reshape(bentuk)).astype(getattr(mx, mxdt[dt]))
+                wq, sc, bi = mx.quantize(w, group_size=g, bits=b)
+                u16 = lambda x: np.array(x.view(mx.uint16) if x.dtype != mx.float32 else x.view(mx.uint32)).tobytes()
+                harap = (np.array(wq).tobytes(), u16(sc), u16(bi))
+            else:
+                harap = ke_qpack(dt, bentuk, data, b, g)
+            nyata = (bytes(k.raw(inti)), bytes(k.raw(inti + ".scales")), bytes(k.raw(inti + ".biases")))
+            ok = nyata == tuple(harap)
+            dipakai.update([inti, inti + ".scales", inti + ".biases"])
+        else:
+            harap = data
+            if len(bentuk) == 1 and norm_mtp(inti) and npo == 0:
+                if mx is not None:
+                    w = mx.array(_ke_f32(dt, data)).astype(getattr(mx, mxdt[dt])) + 1.0
+                    harap = np.array(w.view(mx.uint16) if dt != "F32" else w).tobytes()
+                else:
+                    from mlx_ke_kisi import _plus_satu
+                    harap = _plus_satu(dt, data)
+            ok = bytes(k.raw(inti)) == bytes(harap)
+            dipakai.add(inti)
+        n_ok += ok
+        if not ok:
+            masalah.append("mtp dari HF beda: " + inti)
+    print("  mtp dari HF: %d/%d tensor sesuai (%s)" % (n_ok, n, "dibanding mx.quantize dan w + 1 mlx" if mx is not None
+                                                        else "dibanding kuantisasi numpy konverter"))
+    return masalah
+
+
+def cek_berkas_ikut(k, folder, daftar):
+    hasil, masalah = {}, []
+    for nm in daftar:
+        p = os.path.join(folder, nm)
+        if not os.path.isfile(p):
+            continue
+        with open(p, "rb") as f:
+            ok = nm in k.files and k.file(nm) == f.read()
+        hasil[nm] = "sama" if ok else "beda/hilang"
+        if not ok:
+            masalah.append("berkas tertanam beda atau hilang: %s" % nm)
+    return hasil, masalah
+
+
+def ringkas_kisi(k, path):
+    dt = {}
+    for t in k.tensors.values():
+        dt[t["dtype"]] = dt.get(t["dtype"], 0) + 1
+    prof = k.profile or {}
+    total = os.path.getsize(path) + sum(os.path.getsize(os.path.join(os.path.dirname(os.path.abspath(path)), s))
+                                        for s in _nama_shard(k))
+    return {"berkas": os.path.abspath(path), "minor": k.minor, "spek": SPEK_TEKS if k.minor >= 3 else "4.2",
+            "profil_versi": prof.get("version"), "keluarga": prof.get("family"), "tensor": len(k.tensors),
+            "dtype": dt, "ukuran_byte": total, "shard": len(_nama_shard(k)),
+            "akar": getattr(k, "root", None).hex() if isinstance(getattr(k, "root", None), (bytes, bytearray))
+            else None, "berkas_tertanam": sorted(k.files)}
+
+
+def _nama_shard(k):
+    s = getattr(k, "shards", None) or []
+    out = []
+    for x in s:
+        if isinstance(x, dict) and x.get("name"):
+            out.append(x["name"])
+        elif isinstance(x, str):
+            out.append(x)
+    return out
+
+
+def buka_kisi(path):
+    return kisi_ref.Kisi(path, reader_minor=3)
+
+
+# ----------------------------------------------------------------------------- perintah: periksa
+
+def perintah_periksa(path, json_keluar=None):
+    t0 = time.time()
+    hasil = {"perintah": "periksa", "lulus": False}
+    try:
+        k = buka_kisi(path)
+    except kisi_ref.Rejected as e:
+        print("GAGAL: berkas melanggar aturan format: %s" % e)
+        hasil["masalah"] = [str(e)]
+        if json_keluar:
+            tulis_json(json_keluar, hasil)
+        return 1
+    try:
+        k.verify_payload()
+        ok, pesan = True, "SHA-256 setiap tensor dan akar cocok"
+    except kisi_ref.Rejected as e:
+        ok, pesan = False, str(e)
+    hasil.update(ringkas_kisi(k, path))
+    sv = serve_dari_kisi(k)
+    hasil["bihaba_serve"] = {"jalan": not sv, "alasan": sv}
+    kartu = k.provenance if isinstance(k.provenance, dict) else {}
+    k.close()
+    hasil.update(lulus=ok, sidik=pesan, lisensi=kartu.get("license"), nama=kartu.get("name"),
+                 detik=round(time.time() - t0, 2))
+    print("Berkas   : %s" % hasil["berkas"])
+    print("Format   : KISI %s (minor %d, profil versi %s, keluarga %s)" % (
+        hasil["spek"], hasil["minor"], hasil["profil_versi"], hasil["keluarga"]))
+    print("Isi      : %d tensor (%s), %s%s" % (hasil["tensor"], ", ".join("%s %d" % kv for kv in
+                                                                       sorted(hasil["dtype"].items())),
+                                             ukuran(hasil["ukuran_byte"]),
+                                             ", %d shard" % hasil["shard"] if hasil["shard"] else ""))
+    print("Lisensi  : %s" % (hasil["lisensi"] or "tidak tercatat di kartu"))
+    print("Cek      : aturan format LULUS; %s %s" % ("sidik" if ok else "sidik GAGAL:", pesan))
+    print(baris_serve(sv))
+    print("LULUS" if ok else "GAGAL")
+    if json_keluar:
+        tulis_json(json_keluar, hasil)
+    return 0 if ok else 1
+
+
+# ----------------------------------------------------------------------------- perintah: konversi
+
+def _berkas_keluar_ada(keluar):
+    folder = os.path.dirname(os.path.abspath(keluar)) or "."
+    stem = os.path.splitext(os.path.basename(keluar))[0]
+    ada = [keluar] if os.path.exists(keluar) else []
+    if os.path.isdir(folder):
+        ada += [os.path.join(folder, f) for f in os.listdir(folder)
+                if f.startswith(stem + "-") and f.endswith(".kisi4s")]
+    return ada
+
+
+def perintah_konversi(sumber, keluar, a):
+    t0 = time.time()
+    r = lihat(sumber)
+    if not r["didukung"]:
+        cetak_lihat(r)
+        return 1
+    presisi, profil, visi = a["presisi"], a["profil"], a["visi"]
+    if r["jenis"] == "mlx" and presisi != "asli":
+        raise Salah("sumber MLX sudah terkuantisasi %d bit dan disalin apa adanya; --presisi %s hanya untuk folder HF"
+                    % (r["kuantisasi"]["bits"], presisi))
+    if r["jenis"] == "hf" and (a.get("mtp_dari") or a.get("shard")):
+        raise Salah("--mtp-dari dan --shard hanya untuk sumber MLX")
+    if a.get("state") and r.get("keluarga") not in ("Qwen3.5", "Qwen3.5-MoE"):
+        raise Salah("--state hanya untuk Qwen3.5 dan Qwen3.5-MoE, yang state-nya dihitung bihaba-kisi (sumber ini: %s)"
+                    % (r.get("keluarga") or r.get("model_type")))
+    ada = _berkas_keluar_ada(keluar)
+    if ada and not a.get("timpa"):
+        raise Salah("keluaran sudah ada: %s (pakai --timpa untuk menimpa)" % ", ".join(ada))
+    folder_akhir = os.path.dirname(os.path.abspath(keluar))
+    if not os.path.isdir(folder_akhir):
+        raise Salah("folder keluaran tidak ada: %s" % folder_akhir)
+    tmp = os.path.join(folder_akhir, ".kisi-convert-%d" % os.getpid())
+    os.makedirs(tmp)
+    jalur_tmp = os.path.join(tmp, os.path.basename(keluar))
+    kartu = kartu_otomatis(r, presisi, visi, a)
+    if a.get("kartu"):
+        with open(a["kartu"], encoding="utf-8") as f:
+            ext = json.load(f)
+        if not isinstance(ext, dict):
+            raise Salah("--kartu harus objek JSON")
+        kartu.update(ext)
+    kartu_p = os.path.join(tmp, ".kartu.json")
+    tulis_json(kartu_p, kartu)
+    hasil = {"perintah": "konversi", "versi": VERSI, "lulus": False, "sumber": r, "presisi": presisi,
+             "profil": profil, "visi": visi}
+    masalah = []
+    try:
+        print("kisi-convert %s: %s -> %s" % (VERSI, r["sumber"], os.path.abspath(keluar)))
+        print("  sumber %s %s, %s parameter; presisi %s, KISI %s, visi %s" % (
+            "MLX" if r["jenis"] == "mlx" else "HF", r["keluarga"], juta(r["parameter"]), presisi,
+            SPEK_TEKS if profil == 2 else "4.2", visi if r["visi"] else "tidak ada"))
+        t1 = time.time()
+
+        def tulis(tujuan, tambah=None):
+            """Satu kali tulis lewat konverter standar; tambah = (tensor, kartu_state, selftest) untuk tulisan kedua."""
+            tulis_json(kartu_p, kartu)
+            asli = kisi_ref.write_kisi
+
+            def dengan_tambahan(path, **kw):
+                tens, ks, st = tambah
+                if tens:
+                    kw["tensors"] = list(kw["tensors"]) + tens
+                if ks:
+                    kw["provenance"] = dict(kw["provenance"])
+                    kw["provenance"]["state"] = ks
+                if st:
+                    kw["selftest"] = st
+                return asli(path, **kw)
+            if tambah:
+                kisi_ref.write_kisi = dengan_tambahan
+            try:
+                if r["jenis"] == "hf":
+                    kisi_konversi.konversi(sumber, tujuan, kartu=kartu_p, minor2=True, visi=visi, profil=profil,
+                                           qpack=None if presisi == "asli" else int(presisi[1:]), grup=a["grup"])
+                else:
+                    import mlx_ke_kisi
+                    mlx_ke_kisi.konversi(sumber, tujuan, kartu=kartu_p, visi=visi, profil_versi=profil,
+                                         shard_gb=a.get("shard"), mtp_dari=a.get("mtp_dari"))
+            finally:
+                kisi_ref.write_kisi = asli
+                if os.path.exists(kartu_p):
+                    os.remove(kartu_p)
+        tulis(jalur_tmp)
+        hasil["detik_tulis"] = round(time.time() - t1, 2)
+        print("  ditulis dalam %.1f detik; memeriksa..." % hasil["detik_tulis"])
+        t2 = time.time()
+        k = buka_kisi(jalur_tmp)
+        k.verify_payload()
+        if r["jenis"] == "hf":
+            isi, m = cek_hf(k, sumber, presisi)
+            daftar = BERKAS_IKUT
+        else:
+            isi, m = cek_mlx(k, sumber, a.get("mtp_dari"))
+            from mlx_ke_kisi import BERKAS_IKUT_MLX
+            daftar = BERKAS_IKUT_MLX
+        masalah += m
+        ikut, m = cek_berkas_ikut(k, sumber, daftar)
+        masalah += m
+        ring = ringkas_kisi(k, jalur_tmp)
+        sv = serve_dari_kisi(k)
+        hasil["bihaba_serve"] = {"jalan": not sv, "alasan": sv}
+        prov = k.provenance if isinstance(k.provenance, dict) else {}
+        k.close()
+        hasil.update(isi=isi, berkas_ikut=ikut, detik_cek=round(time.time() - t2, 2))
+        if masalah:
+            raise Gagal("cek isi gagal:\n    " + "\n    ".join(masalah[:20]))
+        if a.get("state") or a.get("selftest"):
+            tambahan_serve(r, jalur_tmp, tmp, a, hasil, tulis)
+        # pindahkan: shard dulu, berkas utama terakhir (berkas utama yang terlihat selalu lengkap)
+        nama = sorted(os.listdir(tmp))
+        utama = os.path.basename(keluar)
+        for lama in _berkas_keluar_ada(keluar):          # --timpa: shard lama yang tidak ada di hasil baru
+            if os.path.basename(lama) not in nama:
+                os.remove(lama)
+        for nm in [x for x in nama if x != utama] + [utama]:
+            os.replace(os.path.join(tmp, nm), os.path.join(folder_akhir, nm))
+        ring["berkas"] = os.path.abspath(keluar)
+        hasil["keluaran"] = ring
+    except (Gagal, kisi_ref.Rejected, ValueError, OSError) as e:
+        print("GAGAL: %s" % e)
+        print("Tidak ada berkas keluaran yang ditulis.")
+        hasil["masalah"] = masalah or [str(e)]
+        if a.get("json"):
+            tulis_json(a["json"], hasil)
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    ring = hasil["keluaran"]
+    isi = hasil["isi"]
+    print("Keluaran : %s" % ring["berkas"])
+    print("  KISI %s (minor %d), %d tensor (%s), %s%s" % (
+        ring["spek"], ring["minor"], ring["tensor"], ", ".join("%s %d" % kv for kv in sorted(ring["dtype"].items())),
+        ukuran(ring["ukuran_byte"]), ", %d shard" % ring["shard"] if ring["shard"] else ""))
+    bagian = ["aturan format LULUS", "SHA-256 setiap tensor LULUS"]
+    if isi.get("tensor_byte_sama"):
+        bagian.append("%d tensor sama byte dengan sumber" % isi["tensor_byte_sama"])
+    if isi.get("tensor_qpack_dalam_batas"):
+        bagian.append("%d tensor QPACK dalam batas kuantisasi (galat maks %.2f langkah, %.0f%% dari batas)" % (
+            isi["tensor_qpack_dalam_batas"], isi["galat_qpack_maks_langkah"], 100 * isi["galat_qpack_maks_per_batas"]))
+    if hasil["berkas_ikut"]:
+        bagian.append("%d berkas tertanam sama" % len(hasil["berkas_ikut"]))
+    print("  cek: " + ", ".join(bagian))
+    if isi.get("tidak_ikut"):
+        print("  tidak ikut (disengaja): " + ", ".join("%s %d tensor" % kv for kv in sorted(isi["tidak_ikut"].items())))
+    print("  " + baris_serve(hasil["bihaba_serve"]["alasan"],
+                             "" if hasil["bihaba_serve"]["jalan"] else " (berkas tetap sah dan bisa dipakai engine lain)"))
+    bc = ((prov.get("mtp") or {}).get("base_check") or {})
+    if bc and not bc.get("match"):
+        print("  PERHATIAN: kepala MTP dari --mtp-dari tidak terbukti cocok dengan checkpoint MLX (model mungkin sudah "
+              "di-fine-tune atau folder HF bukan base-nya); ukur penerimaan draft di engine dulu.")
+    lis = kartu.get("license")
+    if not lis:
+        print("  PERHATIAN: lisensi model asal tidak ditemukan. Pastikan sendiri sebelum membagikan berkas ini.")
+    elif any(x in lis.lower() for x in LISENSI_TERBATAS):
+        print("  PERHATIAN: lisensi model asal \"%s\" punya batasan; batasan itu ikut berlaku untuk berkas KISI ini."
+              % lis)
+    else:
+        print("  lisensi model asal: %s (tercatat di kartu asal-usul)" % lis)
+    for st in hasil.get("state", []):
+        print("  state tertanam: %s, %d token prompt sistem, %s (dihitung bihaba-kisi; cek kelas 1 lewat --uji-engine)"
+              % (st["nama"], st["token"], ukuran(st["byte"])))
+    if hasil.get("selftest"):
+        print("  uji diri tertanam: %s" % hasil["selftest"])
+    print("  satu berkas: tokenizer dan templat chat %s; semua tensor rata 64 byte (dimuat tanpa salinan)"
+          % ("tertanam" if hasil["berkas_ikut"] and "tokenizer.json" in hasil["berkas_ikut"] else "TIDAK tertanam"))
+    hasil["lulus"] = True
+    hasil["detik"] = round(time.time() - t0, 2)
+    kode = 0
+    if a.get("uji-engine"):
+        kode = jalankan_uji_engine(keluar, a, hasil)
+    if a.get("uji"):
+        try:
+            kode = perintah_uji(sumber, keluar, a, hasil)
+        except (Gagal, kisi_ref.Rejected, ValueError, KeyError, OSError, MemoryError) as e:
+            print("  uji logit tidak bisa dijalankan: %s" % e)
+            hasil["uji"] = {"lulus": False, "galat": str(e)}
+            kode = 1
+    print("LULUS dalam %.1f detik" % (time.time() - t0) if kode == 0 else "Konversi LULUS, uji sesudahnya GAGAL")
+    if a.get("json"):
+        tulis_json(a["json"], hasil)
+    return kode
+
+
+# ----------------------------------------------------------------------------- bihaba-serve: state, uji diri, uji engine
+
+ENGINE_STATE_PREFILL_CHUNK = "2048"     # sama dengan server untuk model padat kecil; hasil prefill engine sama bit
+                                        # untuk batas kelompok mana pun (terukur, KISI 4.3.2 bagian 9)
+
+
+def serve_home(a):
+    """Folder bihaba-serve: build/bihaba-kisi dan python/bihaba_serve (tokenizer dan templat chat yang sama dengan
+    server, sehingga id prompt sistem di berkas = id yang dibuat server saat melayani)."""
+    d = os.path.expanduser(a.get("serve") or os.environ.get("BIHABA_SERVE_HOME") or "~/bihaba-serve")
+    eng = os.path.join(d, "build", "bihaba-kisi")
+    py = os.path.join(d, "python")
+    if not os.access(eng, os.X_OK) or not os.path.isdir(os.path.join(py, "bihaba_serve")):
+        raise Gagal("bihaba-serve tidak ditemukan di %s (butuh build/bihaba-kisi dan python/bihaba_serve; "
+                    "jalankan make di sana, atau beri --serve FOLDER)" % d)
+    if py not in sys.path:
+        sys.path.insert(0, py)
+    return eng
+
+
+def tokenizer_dari_kisi(berkas, tmp):
+    """Berkas tertanam KISI (tokenizer, templat) -> folder, lalu tokenizer milik server."""
+    from bihaba_serve.tokenizer import ResilientTokenizer
+    k = buka_kisi(berkas)
+    try:
+        nama = list(k.files)
+        if "tokenizer.json" not in nama:
+            raise Gagal("berkas tidak menanam tokenizer.json")
+        for n in nama:
+            if "/" in n or n.startswith("."):
+                raise Gagal("nama berkas tertanam tidak aman: %s" % n)
+            with open(os.path.join(tmp, n), "wb") as f:
+                f.write(k.file(n))
+    finally:
+        k.close()
+    # Templat yang sama dengan server untuk model .kisi4 (detector: template "qwen35"), jadi id prompt sistem di berkas
+    # sama dengan id yang dibuat server saat melayani.
+    return ResilientTokenizer(tmp, template="qwen35")
+
+
+def _jalan(cmd, batas_detik=3600):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=batas_detik)
+    if r.returncode != 0:
+        raise Gagal("%s gagal (kode %d): %s" % (os.path.basename(cmd[0]), r.returncode,
+                                                  (r.stderr or r.stdout).strip().splitlines()[-1:] or "?"))
+    return r
+
+
+def _i32(xs):
+    return b"".join(int(x).to_bytes(4, "little", signed=True) for x in xs)
+
+
+def buat_state(engine, berkas, tok, persona, kerja):
+    """Per persona: id prompt sistem (awalan prompt chat server) -> bihaba-kisi --state-export -> tensor state.*"""
+    tensor, kartu, ringkas = [], {}, []
+    k = buka_kisi(berkas)
+    vr = k.value_root()
+    k.close()
+    nama_ada = set()
+    for p in persona:
+        nama, sistem = p.get("nama"), p.get("sistem")
+        if not isinstance(nama, str) or not isinstance(sistem, str) or not sistem:
+            raise Salah("persona butuh 'nama' dan 'sistem' berupa teks")
+        if not (1 <= len(nama) <= 32 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in nama)):
+            raise Salah("nama persona harus [a-z0-9_]{1,32}: %r" % nama)
+        if nama in nama_ada:
+            raise Salah("nama persona ganda: %s" % nama)
+        nama_ada.add(nama)
+        full, plen = tok.format_chat_with_prefix([{"role": "system", "content": sistem},
+                                                  {"role": "user", "content": "Halo"}])
+        if plen < 16:
+            raise Gagal("persona %s: prompt sistem bukan awalan token yang stabil dari prompt chat (atau < 16 token)"
+                        % nama)
+        ids = full[:plen]
+        f_ids = os.path.join(kerja, nama + ".i32")
+        with open(f_ids, "wb") as f:
+            f.write(_i32(ids))
+        d = os.path.join(kerja, "state_" + nama)
+        _jalan([engine, berkas, "--prefill-chunk", ENGINE_STATE_PREFILL_CHUNK, "--state-export", f_ids, d])
+        with open(os.path.join(d, "state.json"), encoding="utf-8") as f:
+            js = json.load(f)
+        if js["ids"] != ids:
+            raise Gagal("persona %s: id dari engine tidak sama" % nama)
+        pre = "state.%s." % nama
+        tensor += [(pre + "ids", "I32", [len(ids)], _i32(ids), -1),
+                   (pre + "pos", "I32", [1], _i32([len(ids) - 1]), -1),
+                   (pre + "cek_ids", "I32", [8], _i32(js["cek_ids"]), -1),
+                   (pre + "cek", "F32", [8], b"".join(bytes.fromhex(h)[::-1] for h in js["cek_f32_hex"]), -1)]
+        ukuran_state = 0
+        for b in js["parts"]:
+            with open(os.path.join(d, b["part"] + ".bin"), "rb") as f:
+                data = f.read()
+            ukuran_state += len(data)
+            tensor.append((pre + b["part"], b["dtype"], b["shape"], data, -1))
+        kartu[nama] = {"engine": js["engine"], "precision": js["precision"], "value_root": vr}
+        ringkas.append({"nama": nama, "token": len(ids), "byte": ukuran_state})
+    return tensor, kartu, ringkas
+
+
+SELFTEST_PROMPT = [{"role": "system", "content": "Kamu asisten yang ringkas."},
+                   {"role": "user", "content": "Jelaskan format KISI dalam satu kalimat."}]
+SELFTEST_TEKS = "Bihaba menjalankan model bahasa di Mac."
+
+
+def buat_selftest(berkas, tok, tokdir, kerja, n_langkah=16):
+    """Uji diri (bagian 19). Acuan: forward numpy float32 dari NILAI berkas itu sendiri (folder_acuan, spek 5.6),
+    jadi uji ini memeriksa engine terhadap matematika berkasnya, termasuk kuantisasinya. atol = 5 % dari rentang
+    logit rata-rata acuan (angka profil presisi-setengah KISI), min_margin = 2 x atol."""
+    import numpy as np
+    from bihaba_serve.templates import format_messages
+    _, teks = format_messages(SELFTEST_PROMPT, template=tok.template, enable_thinking=False, vision=False)
+    ids, _ = tok.format_chat_with_prefix(SELFTEST_PROMPT)
+    if list(tok.encode_raw(teks)) != list(ids):
+        raise Gagal("teks chat server dan id-nya tidak cocok")
+    # Entri "chat" (bagian 19) menuntut templat MODEL memberi teks yang sama. Hanya ditanam bila templat Jinja di
+    # berkas memang memberi teks itu; kalau tidak, uji diri tetap memuat prompt chat sebagai input_ids saja.
+    chat = []
+    try:
+        from bihaba_serve.templates import JinjaChatTemplate, jinja_messages, load_chat_template_source
+        src = load_chat_template_source(tokdir)
+    except ImportError:
+        src = None
+    if src:
+        try:
+            jt = JinjaChatTemplate(src, None).render(jinja_messages(SELFTEST_PROMPT), add_generation_prompt=True,
+                                                     enable_thinking=False)
+            if jt == teks:
+                chat = [{"messages": SELFTEST_PROMPT, "add_generation_prompt": True, "text": teks}]
+        except Exception:  # noqa: BLE001  templat yang tidak bisa dirender: entri chat tidak ditanam
+            chat = []
+    acuan = os.path.join(kerja, "acuan_f32")
+    os.makedirs(acuan)
+    folder_acuan(berkas, acuan)
+    ref = acuan_rata(acuan, np.float32)
+    seq, greedy, top, rentang = list(ids), [], [], []
+    for _ in range(n_langkah):
+        lg, _ = ref.maju(np.array(seq, np.int64))
+        z = np.asarray(lg[-1], np.float64)
+        o = np.argsort(-z, kind="stable")[:8]
+        top.append([[int(i), float(np.float32(z[i]))] for i in o])
+        rentang.append(float(z.max() - z.min()))
+        greedy.append(int(o[0]))
+        seq.append(int(o[0]))
+    del ref
+    shutil.rmtree(acuan, ignore_errors=True)
+    atol = round(0.05 * float(np.mean(rentang)), 4)
+    return {"version": 1,
+            "catatan": "acuan: ref_qwen35 float32 dari nilai berkas ini (kisi-convert %s); atol = 5 %% rentang "
+                       "logit rata-rata acuan; min_margin = 2 x atol" % VERSI,
+            "tokenize": [{"text": SELFTEST_TEKS, "ids": [int(x) for x in tok.encode_raw(SELFTEST_TEKS)]}],
+            "chat": chat,
+            "generate": [{"input_ids": [int(x) for x in ids], "greedy_ids": greedy, "top": top,
+                          "min_margin": round(2 * atol, 4), "atol": atol}]}
+
+
+def uji_engine(engine, berkas, tok, kerja):
+    """Muat berkas di bihaba-kisi: 8 token greedy dari prompt chat, cek setiap state (kelas 1 untuk state engine
+    ini), lalu uji diri bila berkas membawanya. Mengembalikan (lulus, ringkasan)."""
+    hasil = {}
+    ids, _ = tok.format_chat_with_prefix(SELFTEST_PROMPT)
+    f_ids = os.path.join(kerja, "uji_engine.txt")
+    with open(f_ids, "w") as f:
+        f.write(" ".join(str(x) for x in ids))
+    r = _jalan([engine, berkas, "--ids-gen", f_ids, "8"], 1800)
+    baris = [x for x in r.stdout.splitlines() if x.startswith("▸ ids-gen ids:")]
+    gen = [int(x) for x in baris[-1].split(":", 1)[1].split()] if baris else []
+    hasil["token"] = len(gen)
+    hasil["teks"] = tok.decode(gen) if gen else ""
+    lulus = len(gen) == 8
+    k = buka_kisi(berkas)
+    nama_state = sorted((k.states() or {}).keys()) if hasattr(k, "states") else []
+    ada_selftest = k.selftest is not None
+    k.close()
+    hasil["state"] = {}
+    for nm in nama_state:
+        rs = subprocess.run([engine, berkas, "--state-tf", nm, "-", os.path.join(kerja, "z_%s.f32" % nm)],
+                            capture_output=True, text=True, timeout=1800)
+        ln = [x for x in rs.stderr.splitlines() if ("state %s:" % nm) in x]
+        ok = rs.returncode == 0 and ln and "LULUS" in ln[-1] and "cek kelas" in ln[-1]
+        hasil["state"][nm] = ln[-1].strip("▸ ").strip() if ln else (rs.stderr.strip().splitlines() or ["?"])[-1]
+        lulus = lulus and bool(ok)
+    if ada_selftest:
+        rs = subprocess.run([engine, berkas, "--selftest"], capture_output=True, text=True, timeout=3600)
+        js = [x for x in rs.stdout.splitlines() if x.startswith('{"selftest"')]
+        st = json.loads(js[-1]) if js else {}
+        ok = rs.returncode == 0 and st.get("cases_pass") == st.get("generate_cases") and st.get("generate_cases")
+        hasil["selftest"] = st or (rs.stderr.strip().splitlines() or ["?"])[-1]
+        lulus = lulus and bool(ok)
+    hasil["lulus"] = lulus
+    return lulus, hasil
+
+
+def tambahan_serve(r, jalur_tmp, tmp, a, hasil, tulis):
+    """Tulisan kedua berisi state dan/atau uji diri. Berkas pertama sudah lulus semua cek isi; berkas kedua harus
+    sama persis dengannya kecuali tambahan: value_root sama, setiap tensor non-state sama SHA-256-nya."""
+    engine = serve_home(a)
+    kerja = tempfile.mkdtemp(prefix=".kerja-", dir=tmp)
+    try:
+        tokdir = os.path.join(kerja, "tok")
+        os.makedirs(tokdir)
+        tok = tokenizer_dari_kisi(jalur_tmp, tokdir)
+        tens, ks, st = [], {}, None
+        if a.get("state"):
+            with open(os.path.expanduser(a["state"]), encoding="utf-8") as f:
+                persona = json.load(f).get("persona")
+            if not isinstance(persona, list) or not persona:
+                raise Salah('--state: berkas harus berisi {"persona": [...]}')
+            print("  state: engine menghitung %d persona..." % len(persona))
+            tens, ks, hasil["state"] = buat_state(engine, jalur_tmp, tok, persona, kerja)
+        if a.get("selftest"):
+            if r.get("keluarga") != "Qwen3.5" or (r.get("parameter") or 0) > 4e9:
+                hasil["selftest"] = "dilewati (hanya Qwen3.5 padat sampai 4 miliar parameter: acuan numpy)"
+            else:
+                perlu_numpy("--selftest")
+                print("  uji diri: acuan numpy float32, 16 langkah (bisa beberapa menit)...")
+                t = time.time()
+                st = buat_selftest(jalur_tmp, tok, tokdir, kerja)
+                g = st["generate"][0]
+                hasil["selftest"] = "1 prompt chat, %d langkah, atol %.3g, %.0f detik" % (
+                    len(g["greedy_ids"]), g["atol"], time.time() - t)
+        if not tens and not st:
+            return
+        k0 = buka_kisi(jalur_tmp)
+        vr0 = k0.value_root()
+        dig0 = {n: t["sha256"] for n, t in k0.tensors.items()}
+        k0.close()
+        kedua = os.path.join(kerja, os.path.basename(jalur_tmp))
+        tulis(kedua, (tens, ks, st))
+        k = buka_kisi(kedua)
+        try:
+            k.verify_payload()
+            if k.value_root() != vr0:
+                raise Gagal("value_root berubah setelah state/uji diri ditambahkan")
+            beda = [n for n, d in dig0.items() if n not in k.tensors or k.tensors[n]["sha256"] != d]
+            lebih = [n for n in k.tensors if n not in dig0 and not n.startswith("state.")]
+            if beda or lebih:
+                raise Gagal("isi model berubah pada tulisan kedua: %s" % ", ".join((beda + lebih)[:5]))
+            if ks:
+                sts = k.states()
+                if set(sts) != set(ks) or any(v != "ok" for v in sts.values()):
+                    raise Gagal("state tidak ok menurut pembaca acuan: %s" % sts)
+            if st and k.selftest is None:
+                raise Gagal("uji diri tidak tertanam")
+        finally:
+            k.close()
+        os.replace(kedua, jalur_tmp)
+    finally:
+        shutil.rmtree(kerja, ignore_errors=True)
+
+
+def jalankan_uji_engine(keluar, a, hasil):
+    try:
+        engine = serve_home(a)
+        with tempfile.TemporaryDirectory(prefix="kisi-convert-uji-") as kerja:
+            tokdir = os.path.join(kerja, "tok")
+            os.makedirs(tokdir)
+            tok = tokenizer_dari_kisi(keluar, tokdir)
+            print("uji engine: %s" % engine)
+            lulus, h = uji_engine(engine, keluar, tok, kerja)
+    except (Gagal, Salah, OSError, subprocess.TimeoutExpired) as e:
+        print("  uji engine tidak bisa dijalankan: %s" % e)
+        hasil["uji_engine"] = {"lulus": False, "galat": str(e)}
+        return 1
+    hasil["uji_engine"] = h
+    print("  dimuat dan menjawab: %d token: %r" % (h["token"], h["teks"][:80]))
+    for nm, ln in h["state"].items():
+        print("  state %s: %s" % (nm, ln))
+    if "selftest" in h:
+        stt = h["selftest"]
+        print("  uji diri: %s" % (("%d/%d kasus lulus, argmax %d/%d" % (stt.get("cases_pass", 0), stt.get("generate_cases", 0),
+              stt.get("argmax_ok", 0), stt.get("argmax_checked", 0))) if isinstance(stt, dict) else stt))
+    print("  Jalan di bihaba-serve: %s" % ("ya, terbukti (dimuat dan dijalankan)" if lulus else "GAGAL saat dijalankan"))
+    return 0 if lulus else 1
+
+
+# ----------------------------------------------------------------------------- perintah: uji (logit)
+
+def folder_acuan(berkas, tmp):
+    """config.json + model.safetensors float32 bernama HF dari nilai tensor berkas KISI (spek 5.6). Sama dengan
+    folder_acuan di vendor/contoh/alat/buat_emas_kisi.py, tetapi dibuka dengan pembaca 4.3 (minor sampai 3)."""
+    import numpy as np
+    from buat_emas_kisi import NORM_1W, nama_hf, tulis_st
+    k = buka_kisi(berkas)
+    prof = k.profile or {}
+    if prof.get("family") not in (1, "qwen35", 3, "qwen_moe_hybrid"):
+        raise Gagal("uji logit hanya untuk profil Qwen3.5 (keluarga 1) dan Qwen3.5-MoE (keluarga 3)")
+    npo = int(prof.get("norm_plus_one", 1))
+    tens = {}
+    for n, t in k.tensors.items():
+        hf = nama_hf(n)
+        if hf is None:
+            continue
+        bentuk = list(t["shape"])
+        v = np.asarray(k.values(n), np.float32).reshape(bentuk)
+        if npo == 0 and (n == "norm_akhir" or n.split(".", 1)[-1] in NORM_1W):
+            v = v - np.float32(1.0)
+        if n.endswith(".konv"):
+            v = v.reshape(bentuk[0], 1, bentuk[1])
+            bentuk = [bentuk[0], 1, bentuk[1]]
+        tens[hf] = (bentuk, v)
+    tulis_st(os.path.join(tmp, "model.safetensors"), tens)
+    with open(os.path.join(tmp, "config.json"), "wb") as f:
+        f.write(k.file("config.json"))
+    k.close()
+
+
+def acuan_rata(model_dir, dtype):
+    """Qwen35Ref dengan setiap tensor disalin ke memori baru yang rata 64 byte. BLAS Accelerate (numpy di macOS) bisa
+    memberi hasil float berbeda menurut perataan alamat; tanpa ini tensor yang sama byte bisa memberi logit berbeda
+    beberapa ulp hanya karena posisinya di berkas. Pembaca vendor tidak diubah."""
+    import numpy as np
+    import ref_qwen35
+
+    def rata(v):
+        buf = np.empty(v.nbytes + 64, np.uint8)
+        o = (-buf.ctypes.data) % 64
+        out = buf[o:o + v.nbytes].view(v.dtype).reshape(v.shape)
+        out[...] = v
+        return out
+    asli = ref_qwen35.baca_safetensors
+    ref_qwen35.baca_safetensors = lambda path: {n: rata(v) for n, v in asli(path).items()}
+    try:
+        return ref_qwen35.Qwen35Ref(model_dir, dtype)
+    finally:
+        ref_qwen35.baca_safetensors = asli
+
+
+def perintah_uji(sumber, berkas, a, hasil_induk=None):
+    """Logit float32 ref_qwen35 dari folder HF vs dari nilai tensor berkas KISI (spek 5.6), id token tetap."""
+    import tempfile
+
+    import numpy as np
+    r = lihat(sumber)
+    hasil = {"perintah": "uji", "lulus": False}
+    if r.get("jenis") != "hf" or r.get("keluarga") != "Qwen3.5":
+        print("uji logit: hanya untuk sumber folder HF Qwen3.5 (sumber ini: %s %s). Isi sudah dicek byte demi byte "
+              "saat konversi." % (r.get("jenis"), r.get("keluarga") or r.get("model_type")))
+        hasil["dilewati"] = True
+        if hasil_induk is not None:
+            hasil_induk["uji"] = hasil
+        return 0
+    k = buka_kisi(berkas)
+    vocab = (k.profile or {}).get("vocab")
+    qpack = any(t["dtype"] == "QPACK" for t in k.tensors.values())
+    k.close()
+    n = int(a.get("token") or 16)
+    ids = np.array([(i * 7919 + 11) % vocab for i in range(n)], np.int64)
+    t0 = time.time()
+    print("uji logit: %d token, float32, acuan numpy ref_qwen35 (bisa beberapa menit untuk model besar)" % n)
+    ref = acuan_rata(sumber, np.float32)
+    l_src, _ = ref.maju(ids)
+    del ref
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(berkas))) as tmp:
+        folder_acuan(berkas, tmp)
+        ref = acuan_rata(tmp, np.float32)
+        l_kisi, _ = ref.maju(ids)
+        del ref
+    d = float(np.abs(l_src.astype(np.float64) - l_kisi).max())
+    sama = float((l_src.argmax(1) == l_kisi.argmax(1)).mean())
+    rentang = float((l_src.max(1) - l_src.min(1)).mean())
+    hasil.update(token=n, selisih_maks=d, argmax_sama=sama, rentang_logit_rata=rentang, kuantisasi=qpack,
+                 detik=round(time.time() - t0, 1))
+    if qpack:
+        hasil["lulus"] = True     # informatif: kuantisasi memang mengubah logit
+        print("  presisi QPACK: selisih logit maks %.4g (rentang rata-rata %.3g), argmax sama %.0f%% (informasi, "
+              "bukan lulus/gagal)" % (d, rentang, 100 * sama))
+    else:
+        hasil["lulus"] = d == 0.0
+        print("  presisi asli: selisih logit maks %.3g, argmax sama %.0f%% -> %s" % (
+            d, 100 * sama, "LULUS (identik bit)" if d == 0.0 else "GAGAL (harus identik)"))
+    if hasil_induk is not None:
+        hasil_induk["uji"] = hasil
+    elif a.get("json"):
+        tulis_json(a["json"], hasil)
+    return 0 if hasil["lulus"] else 1
+
+
+# ----------------------------------------------------------------------------- argumen
+
+def urai(argv):
+    a = {"presisi": "asli", "profil": 2, "visi": "buang", "grup": 64}
+    pos, i = [], 0
+    nilai = {"--presisi", "--grup", "--profil", "--visi", "--kartu", "--nama", "--pembuat", "--mtp-dari", "--shard",
+             "--json", "--token", "--state", "--serve"}
+    bendera = {"--timpa", "--uji", "--selftest", "--uji-engine"}
+    while i < len(argv):
+        x = argv[i]
+        if x in nilai:
+            if i + 1 >= len(argv):
+                raise Salah("%s butuh nilai" % x)
+            a[x[2:].replace("-", "_")] = argv[i + 1]
+            i += 2
+        elif x in bendera:
+            a[x[2:]] = True
+            i += 1
+        elif x.startswith("--"):
+            raise Salah("opsi tidak dikenal: %s" % x)
+        else:
+            pos.append(x)
+            i += 1
+    p = a["presisi"].lower()
+    if p != "asli" and not (p.startswith("q") and p[1:].isdigit() and int(p[1:]) in BITS_OK):
+        raise Salah("--presisi harus asli atau q2, q3, q4, q5, q6, q8")
+    a["presisi"] = p
+    try:
+        a["grup"] = int(a["grup"])
+        a["profil"] = int(a["profil"])
+        if a.get("shard") is not None:
+            a["shard"] = float(a["shard"])
+    except ValueError:
+        raise Salah("--grup, --profil dan --shard harus angka")
+    if a["grup"] not in (32, 64, 128):
+        raise Salah("--grup harus 32, 64 atau 128")
+    if a["profil"] not in (1, 2):
+        raise Salah("--profil harus 1 atau 2")
+    if a["visi"] not in ("buang", "bawa"):
+        raise Salah("--visi harus buang atau bawa")
+    if (a.get("state") or a.get("selftest")) and a["profil"] != 2:
+        raise Salah("--state dan --selftest butuh --profil 2 (KISI 4.3)")
+    if a.get("state") and a.get("shard"):
+        raise Salah("--state belum bisa digabung dengan --shard (engine bihaba-kisi belum memuat berkas ber-shard)")
+    return pos, a
+
+
+def perlu_numpy(untuk):
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        raise Salah("%s butuh numpy (python3 -m pip install numpy, sebaiknya di venv)" % untuk)
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help", "bantuan"):
+        print(__doc__)
+        return 0 if len(argv) >= 2 else 2
+    if argv[1] in ("--versi", "--version"):
+        print("kisi-convert %s (spek KISI %s; vendor dari %s: kisi_konversi 0.5, mlx_ke_kisi 0.4, kisi_ref)" % (
+            VERSI, SPEK_TEKS, ASAL_VENDOR))
+        return 0
+    try:
+        pos, a = urai(argv[1:])
+        if pos and pos[0] == "lihat":
+            if len(pos) != 2:
+                raise Salah("pakai: kisi-convert lihat SUMBER")
+            r = lihat(pos[1])
+            cetak_lihat(r)
+            if a.get("json"):
+                tulis_json(a["json"], r)
+            return 0 if r["didukung"] else 1
+        if pos and pos[0] == "periksa":
+            if len(pos) != 2:
+                raise Salah("pakai: kisi-convert periksa BERKAS.kisi4")
+            return perintah_periksa(pos[1], a.get("json"))
+        if pos and pos[0] == "uji":
+            if len(pos) != 3:
+                raise Salah("pakai: kisi-convert uji SUMBER BERKAS.kisi4 [--token N]")
+            perlu_numpy("uji")
+            try:
+                return perintah_uji(pos[1], pos[2], a)
+            except (Gagal, kisi_ref.Rejected, ValueError, KeyError, OSError, MemoryError) as e:
+                print("GAGAL: uji logit tidak bisa dijalankan: %s" % e)
+                return 1
+        if len(pos) != 2:
+            raise Salah("pakai: kisi-convert SUMBER KELUAR.kisi4 [opsi]  (kisi-convert --help)")
+        if a["presisi"] != "asli":
+            perlu_numpy("--presisi %s" % a["presisi"])
+        if a.get("uji") or a.get("mtp_dari"):
+            perlu_numpy("--uji dan --mtp-dari")
+        return perintah_konversi(pos[0], pos[1], a)
+    except Salah as e:
+        print("kisi-convert: %s" % e, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
