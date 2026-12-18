@@ -1,5 +1,7 @@
 # kisi-convert
 
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25370995-111111?style=flat-square)](https://doi.org/10.5281/zenodo.25370995)
+
 One command to turn an outside model into the KISI format. In: a Hugging Face model folder (safetensors) or an MLX
 checkpoint. Out: a single, verified `.kisi4` file (KISI 4.3, specification 4.3.2). The specification is published at
 https://github.com/boybarley/kisi-format (doi:10.5281/zenodo.25334537).
@@ -146,3 +148,10 @@ bash mac/uji_mac.sh                # on a Mac: mini tests + conversion of the re
 Code licence: Apache 2.0 (`LICENSE`, `NOTICE`). Converted KISI files keep the licence of their original model.
 
 Converted models are shared at [huggingface.co/kisi-community](https://huggingface.co/kisi-community).
+
+## Citation
+
+If you use kisi-convert in research or a product, please cite it ([`CITATION.cff`](CITATION.cff)):
+
+> Boy Barley (2026). *kisi-convert: convert Hugging Face and MLX models to single, verified KISI files* (v0.3.2).
+> Zenodo. https://doi.org/10.5281/zenodo.25370995

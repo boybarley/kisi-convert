@@ -2,6 +2,8 @@
 
 ## 0.3.2 (18 Des 2026)
 
+Arsip Zenodo: https://doi.org/10.5281/zenodo.25370995
+
 - Rilis publik pertama, dengan nama baru **kisi-convert** (sebelumnya bihaba-convert): hasilnya format terbuka yang
   bisa dipakai engine apa pun. Perintah, teks keluaran, folder sementara dan skrip uji ikut berganti nama; logika
   konversi tidak berubah.
