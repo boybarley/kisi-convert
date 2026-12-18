@@ -2,6 +2,8 @@
 
 ## 0.4.0 (19 Des 2026)
 
+Arsip Zenodo: https://doi.org/10.5281/zenodo.25386188
+
 - **Qwen4 MoE dari checkpoint MLX** (`model_type` qwen4_moe), menurut kisi-format 4.3.3 (family 3 dibekukan,
   bagian 11). Vendor `kisi_konversi.py` dan `mlx_ke_kisi.py` disalin dari kisi-format commit `0162723`:
   - profil family 3 dengan ekstensi terisi dari config (hc, PLE dan `ple_layers`, n-gram, indexer, output gate:

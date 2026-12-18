@@ -2,7 +2,7 @@ Asal berkas vendor/ (disalin 18 Des 2026, tidak diubah)
 
 Repo   : https://github.com/boybarley/kisi-format
 Commit : 01627234fa16dc6345df1e245d00ae4481cb8e9a (spesifikasi KISI 4.3.3)
-DOI    : 10.5281/zenodo.25334537 (teks 4.3.2; 4.3.3 belum punya DOI sendiri)
+DOI    : 10.5281/zenodo.25385822 (spesifikasi 4.3.3)
 Lisensi: kode Apache-2.0 (LICENSE dan NOTICE di akar paket ini; NOTICE kisi-format ikut dicatat di sana)
 
 Jalur di sini sama dengan jalur di repo, supaya jalur impor di dalam berkas tetap benar tanpa diubah.
