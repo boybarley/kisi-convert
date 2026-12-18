@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use kisi-convert in your work, please cite it as below."
+type: software
+title: "kisi-convert: convert Hugging Face and MLX models to single, verified KISI files"
+abstract: >-
+  kisi-convert turns a Hugging Face (safetensors) model folder or an MLX checkpoint into one KISI (.kisi4) file:
+  weights, tokenizer, chat template and end-of-turn tokens in a single file with a SHA-256 for every tensor and one
+  root hash. Every output is checked against its source before it is written: byte-identical for original precision
+  and MLX, within quantization bounds for QPACK. Optional system-prompt states and an embedded self-test are computed
+  and checked with the bihaba-kisi engine of bihaba-serve. KISI specification 4.3.2: doi:10.5281/zenodo.25334537.
+authors:
+  - family-names: "Boy Barley"   # one name, not split into given/family (shown as "Boy Barley", not "Barley, Boy")
+    affiliation: "Bihaba — Team Pasai Aceh"
+    website: "https://bihaba.id/"
+repository-code: "https://github.com/boybarley/kisi-convert"
+url: "https://huggingface.co/kisi-community"
+license: Apache-2.0
+version: "0.3.2"
+date-released: "2026-12-18"
+keywords:
+  - kisi
+  - model-conversion
+  - model-format
+  - quantization
+  - safetensors
+  - mlx
+  - apple-silicon
+  - llm
+  - qwen
