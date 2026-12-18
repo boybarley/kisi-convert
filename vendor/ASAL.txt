@@ -1,19 +1,19 @@
 Asal berkas vendor/ (disalin 18 Des 2026, tidak diubah)
 
 Repo   : https://github.com/boybarley/kisi-format
-Commit : 1ec7d32f1226a7e46b364004b12b0069c456799e (rilis v4.3.2-r1, spesifikasi KISI 4.3.2)
-DOI    : 10.5281/zenodo.25334537
+Commit : 01627234fa16dc6345df1e245d00ae4481cb8e9a (spesifikasi KISI 4.3.3)
+DOI    : 10.5281/zenodo.25334537 (teks 4.3.2; 4.3.3 belum punya DOI sendiri)
 Lisensi: kode Apache-2.0 (LICENSE dan NOTICE di akar paket ini; NOTICE kisi-format ikut dicatat di sana)
 
 Jalur di sini sama dengan jalur di repo, supaya jalur impor di dalam berkas tetap benar tanpa diubah.
 
-d56bc1c26370a70ec14374feb6d5c4327f54f6d3492753e2e17914360b22172f  vendor/konverter/kisi_konversi.py  <- kisi-format/konverter/kisi_konversi.py
-9dc43722534bea3c150afebebf15c8a3a9c7d819e3e4f518cd9b83266800c491  vendor/konverter/mlx_ke_kisi.py  <- kisi-format/konverter/mlx_ke_kisi.py
+4ba5cd7f7224ed202799478fc4ee62ff8180f2708d7fc94d6cd553eddd1ee770  vendor/konverter/kisi_konversi.py  <- kisi-format/konverter/kisi_konversi.py
+111214ccb0c9b52ed965f2051022fb289a659c1b06fd05017b769e8618202e43  vendor/konverter/mlx_ke_kisi.py  <- kisi-format/konverter/mlx_ke_kisi.py
 7569ee547818bcfd0b46080f34ed66e6c13186118acc0e54d99a85efca02ec45  vendor/konverter/rope_kisi.py  <- kisi-format/konverter/rope_kisi.py
 1bcd5130bf9aed0997fccd8de1135ec5d3c92ecd0f7cb85a0827918111dbb6bb  vendor/ref/kisi_ref.py  <- kisi-format/ref/kisi_ref.py
 72a148580637b37af46ca72207f6691b5ce34faf6950f94d54c4b422685b3d92  vendor/ref/ed25519_ref.py  <- kisi-format/ref/ed25519_ref.py
 92e566254a350ba524342b9aa527a0e180884eb2884d6defc12ad60ba9f8d1aa  vendor/contoh/alat/ref_qwen35.py  <- kisi-format/contoh/alat/ref_qwen35.py
 6f09d408dbdeecbe96c5212ca3012f0e6179c3f2b99b640a139e8426c1c13290  vendor/contoh/alat/buat_emas_kisi.py  <- kisi-format/contoh/alat/buat_emas_kisi.py
 
-Cek ulang: git clone https://github.com/boybarley/kisi-format && git -C kisi-format checkout 1ec7d32
+Cek ulang: git clone https://github.com/boybarley/kisi-format && git -C kisi-format checkout 0162723
 lalu bandingkan setiap berkas di atas dengan cmp atau sha256sum.

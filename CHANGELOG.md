@@ -1,5 +1,23 @@
 # Perubahan kisi-convert
 
+## 0.4.0 (19 Des 2026)
+
+- **Qwen4 MoE dari checkpoint MLX** (`model_type` qwen4_moe), menurut kisi-format 4.3.3 (family 3 dibekukan,
+  bagian 11). Vendor `kisi_konversi.py` dan `mlx_ke_kisi.py` disalin dari kisi-format commit `0162723`:
+  - profil family 3 dengan ekstensi terisi dari config (hc, PLE dan `ple_layers`, n-gram, indexer, output gate:
+    0 = SiLU, 1 = sigmoid);
+  - tensor Qwen4 disalin byte demi byte dengan nama MLX (bagian 11.3); tanpa `n1`, `n2` dan `norm_akhir`;
+  - W03: seed hash n-gram tetap 1234, sumber dengan seed lain ditolak;
+  - W04: tensor Qwen4 yang kurang, berlebih atau salah bentuk ditolak (tabel n-gram berbaris bilangan prima dari
+    `ngram_vocab_size_base`); `hc_count` 1 ditolak;
+  - Qwen4 dari folder HF ditolak dengan pesan: konversi ke MLX dulu.
+- Baris `Jalan di bihaba-serve` menerima Qwen4 (bihaba-serve 1.9.6); yang tetap ditolak: PLE di lebih dari satu
+  lapis, `ngram_size` di luar 2 … 8, tabel n-gram selain QPACK 4 bit grup 64.
+- `periksa` mencetak `value_root` (sidik nilai model, sama untuk dua berkas dengan bobot yang sama).
+- Diuji pada Qwen4-35B-A3B 4-bit (Apple M1 Max 64 GB): 2604 tensor sama byte dengan sumber, visi ikut
+  (`--visi bawa`), 30,0 GB; di bihaba-serve 1.9.6 token identik dengan folder MLX, decode −0,5 %.
+- Contoh mini `mlx_qwen4` dan 10 cek baru (90 cek).
+
 ## 0.3.2 (18 Des 2026)
 
 Arsip Zenodo: https://doi.org/10.5281/zenodo.25370995

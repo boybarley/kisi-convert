@@ -7,7 +7,7 @@ abstract: >-
   weights, tokenizer, chat template and end-of-turn tokens in a single file with a SHA-256 for every tensor and one
   root hash. Every output is checked against its source before it is written: byte-identical for original precision
   and MLX, within quantization bounds for QPACK. Optional system-prompt states and an embedded self-test are computed
-  and checked with the bihaba-kisi engine of bihaba-serve. KISI specification 4.3.2: doi:10.5281/zenodo.25334537.
+  and checked with the bihaba-kisi engine of bihaba-serve. KISI specification 4.3.3 (4.3.2 text: doi:10.5281/zenodo.25334537).
 authors:
   - family-names: "Boy Barley"   # one name, not split into given/family (shown as "Boy Barley", not "Barley, Boy")
     affiliation: "Bihaba — Team Pasai Aceh"
@@ -15,9 +15,9 @@ authors:
 repository-code: "https://github.com/boybarley/kisi-convert"
 url: "https://huggingface.co/kisi-community"
 license: Apache-2.0
-doi: 10.5281/zenodo.25370995   # Zenodo archive of v0.3.2
-version: "0.3.2"
-date-released: "2026-12-18"
+doi: 10.5281/zenodo.25370995   # Zenodo concept/archive of v0.3.2; v0.4.0 gets its own version DOI
+version: "0.4.0"
+date-released: "2026-12-19"
 keywords:
   - kisi
   - model-conversion

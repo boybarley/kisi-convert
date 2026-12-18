@@ -9,13 +9,13 @@
     kisi-convert uji     SUMBER BERKAS.kisi4          bandingkan logit sumber dan berkas KISI (Qwen3.5, numpy)
 
 SUMBER: folder Hugging Face (config.json + *.safetensors; Qwen3.5 dan Qwen3 padat) atau folder MLX (mlx_lm,
-terkuantisasi; Qwen3.5, Qwen3.5-MoE, Qwen3). GGUF belum.
+terkuantisasi; Qwen3.5, Qwen3.5-MoE, Qwen4-MoE, Qwen3). GGUF belum.
 
 Opsi konversi:
   --presisi asli|q2|q3|q4|q5|q6|q8   asli (bawaan) = bobot disalin byte demi byte; qN = kuantisasi QPACK N bit
                                      (hanya untuk folder HF; folder MLX sudah terkuantisasi dan disalin apa adanya)
   --grup 32|64|128                   ukuran grup QPACK (bawaan 64)
-  --profil 1|2                       2 (bawaan) = KISI 4.3 (spek 4.3.2); 1 = KISI 4.2 untuk pembaca lama
+  --profil 1|2                       2 (bawaan) = KISI 4.3 (spek 4.3.3); 1 = KISI 4.2 untuk pembaca lama
   --visi buang|bawa                  menara visi ikut atau tidak (bawaan buang: engine KISI saat ini teks saja)
   --kartu kartu.json                 isian kartu asal-usul tambahan (menimpa isian otomatis)
   --nama NAMA, --pembuat TEKS        nama model dan pengemas di kartu asal-usul
@@ -50,9 +50,9 @@ import sys
 import tempfile
 import time
 
-VERSI = "0.3.2"
-SPEK_TEKS = "4.3.2"          # teks spek KISI 4.3 yang berlaku (aturan sama dengan 4.3.0), doi:10.5281/zenodo.25334537
-ASAL_VENDOR = "kisi-format 1ec7d32"
+VERSI = "0.4.0"
+SPEK_TEKS = "4.3.3"          # teks spek KISI 4.3 yang berlaku (aturan pembaca sama dengan 4.3.0)
+ASAL_VENDOR = "kisi-format 0162723"
 SINI = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
 for _d in ("ref", "konverter", os.path.join("contoh", "alat")):
     sys.path.insert(0, os.path.join(SINI, "vendor", _d))
@@ -210,10 +210,13 @@ def lihat(sumber):
         r["kuantisasi"] = {"bits": bits, "grup": int(q.get("group_size", 0)) if isinstance(q, dict) else 0}
     try:
         if mlx:
-            ok = mt.startswith("qwen3_5") or mt == "qwen3"
+            ok = mt.startswith(("qwen3_5", "qwen4_moe")) or mt == "qwen3"
             if not ok:
-                raise Gagal('model_type "%s" belum didukung untuk MLX (qwen3, qwen3_5, qwen3_5_moe)' % mt)
-            keluarga = "Qwen3.5-MoE" if moe else ("Qwen3 padat" if mt == "qwen3" else "Qwen3.5")
+                raise Gagal('model_type "%s" belum didukung untuk MLX (qwen3, qwen3_5, qwen3_5_moe, qwen4_moe)' % mt)
+            if mt.startswith("qwen4") and not moe:
+                raise Gagal("Qwen4 tanpa MoE belum didukung")
+            keluarga = ("Qwen4-MoE" if mt.startswith("qwen4") else "Qwen3.5-MoE") if moe else \
+                ("Qwen3 padat" if mt == "qwen3" else "Qwen3.5")
         else:
             if moe:
                 raise Gagal("folder HF MoE belum didukung; konversi dulu ke MLX (mlx_lm.convert) lalu pakai folder "
@@ -221,7 +224,7 @@ def lihat(sumber):
             p, _ = kisi_konversi.profil_dari_config(cfg)
             keluarga = "Qwen3 padat" if p["family"] == 2 else "Qwen3.5"
         r.update(didukung=True, keluarga=keluarga)
-        fam = 2 if keluarga == "Qwen3 padat" else (3 if keluarga == "Qwen3.5-MoE" else 1)
+        fam = 2 if keluarga == "Qwen3 padat" else (3 if keluarga in ("Qwen3.5-MoE", "Qwen4-MoE") else 1)
         prediksi = []
         for nmt, (dt, sh) in tensors.items():
             if inti_visi(nmt) is not None:
@@ -360,8 +363,20 @@ def fitur_serve_kisi(k):
             f["rope"] = "tidak terbaca (%s)" % e
     if p.get("family") == "qwen_moe_hybrid":
         f["moe"] = {"shared_ffn": p.get("shared_ffn"), "norm_topk": p.get("norm_topk")}
-        f["ekstensi"] = [nama for kunci, nama in EKSTENSI_QWEN4 if p.get(kunci)] + (
-            ["PLE"] if p.get("ple_layers") and not p.get("ple_dim") else [])
+        if p.get("hc_count"):
+            # Qwen4 (bihaba-serve 1.9.6): hc, PLE, n-gram, indexer dan output gate jalan; batas engine di bawah
+            f["ekstensi"] = []
+            if len(p.get("ple_layers") or []) > 1:
+                f["ekstensi"].append("PLE di lebih dari satu lapis")
+            if p.get("ngram_size") and not 2 <= p["ngram_size"] <= 8:
+                f["ekstensi"].append("ngram_size %d" % p["ngram_size"])
+            for n, t in k.tensors.items():
+                if ".ngram_embedding." in n and t["dtype"] == "QPACK" and (t.get("qbits"), t.get("qgroup")) != (4, 64):
+                    f["ekstensi"].append("tabel n-gram selain QPACK 4 bit grup 64")
+                    break
+        else:
+            f["ekstensi"] = [nama for kunci, nama in EKSTENSI_QWEN4 if p.get(kunci)] + (
+                ["PLE"] if p.get("ple_layers") and not p.get("ple_dim") else [])
     return f
 
 
@@ -671,6 +686,10 @@ def perintah_periksa(path, json_keluar=None):
     sv = serve_dari_kisi(k)
     hasil["bihaba_serve"] = {"jalan": not sv, "alasan": sv}
     kartu = k.provenance if isinstance(k.provenance, dict) else {}
+    try:
+        hasil["value_root"] = k.value_root()
+    except Exception:  # noqa: BLE001  berkas tanpa digest nilai: baris tidak dicetak
+        hasil["value_root"] = None
     k.close()
     hasil.update(lulus=ok, sidik=pesan, lisensi=kartu.get("license"), nama=kartu.get("name"),
                  detik=round(time.time() - t0, 2))
@@ -682,6 +701,8 @@ def perintah_periksa(path, json_keluar=None):
                                              ukuran(hasil["ukuran_byte"]),
                                              ", %d shard" % hasil["shard"] if hasil["shard"] else ""))
     print("Lisensi  : %s" % (hasil["lisensi"] or "tidak tercatat di kartu"))
+    if hasil.get("value_root"):
+        print("value_root: %s" % hasil["value_root"])
     print("Cek      : aturan format LULUS; %s %s" % ("sidik" if ok else "sidik GAGAL:", pesan))
     print(baris_serve(sv))
     print("LULUS" if ok else "GAGAL")

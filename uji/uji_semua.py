@@ -332,6 +332,57 @@ def main(argv):
         f.write(data)
     rc, out = jalan("periksa", K("q35_rusak.kisi4"))
     cek("periksa berkas dengan 1 bit dibalik: GAGAL", rc == 1 and "GAGAL" in out, out)
+    # 8b. Qwen4 MoE (MLX): family 3 dengan ekstensi, nama MLX dipertahankan (lampiran A.3), visi ikut dengan --visi bawa
+    rc, out = jalan("lihat", C("mlx_qwen4"), "--json", K("q4.lihat.json"))
+    r = jsn(K("q4.lihat.json"))
+    cek("lihat mlx_qwen4: didukung, Qwen4-MoE, visi 6 tensor", rc == 0 and r["didukung"] and
+        r["keluarga"] == "Qwen4-MoE" and r["visi"] == 6, out)
+    rc, out = jalan(C("mlx_qwen4"), K("q4.kisi4"), "--visi", "bawa", "--json", K("q4.json"))
+    j = jsn(K("q4.json")) if os.path.exists(K("q4.json")) else {}
+    cek("Qwen4 --visi bawa: lulus, semua 155 tensor sumber sama byte (teks + visi)", rc == 0 and j.get("lulus") and
+        j["isi"]["tensor_byte_sama"] == 155, out)
+    if rc == 0:
+        k4 = m.buka_kisi(K("q4.kisi4"))
+        p4 = k4.profile
+        cek("Qwen4: profil family 3 terisi dari config (hc, PLE, n-gram, indexer, output gate)",
+            p4["family"] == "qwen_moe_hybrid" and (p4["hc_count"], p4["hc_lowrank"], p4["ple_dim"], p4["ngram_size"],
+            p4["heads_per_ngram"], p4["ix_heads"], p4["ix_kv_heads"], p4["ix_head_dim"], p4["ix_budget"],
+            p4["ix_compress"], p4["ngram_vocab_base"], p4["output_gate"]) == (4, 64, 256, 3, 2, 4, 1, 32, 64, 4, 1024, 1)
+            and p4["ple_layers"] == [0], str({x: p4.get(x) for x in ("hc_count", "ple_layers", "ix_budget")}))
+        nama = set(k4.tensors)
+        cek("Qwen4: tensor ekstensi bernama MLX, tanpa n1/n2/norm_akhir",
+            {"L0.attn_hyper_connection.input_mix_weight_down", "L1.self_attn.indexer.index_qk_proj",
+             "L0.ple.ple_embedding.ngram_embedding.3", "hyper_connection_mixer.input_mix_weight_up"} <= nama and
+            not any(n.endswith((".n1", ".n2")) or n == "norm_akhir" for n in nama), "")
+        cek("Qwen4: baris Jalan di bihaba-serve tidak menolak ekstensi (mini: hanya head_dim 128)",
+            "ekstensi Qwen4" not in out and "head_dim 128" in out, out)
+        k4.close()
+    rc, out = jalan(C("mlx_qwen4"), K("q4_buang.kisi4"))
+    cek("Qwen4 --visi buang (bawaan): lulus, 6 tensor visi tidak ikut", rc == 0 and "visi 6 tensor" in out, out)
+    def q4_varian(nama, ubah):
+        d = K(nama)
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(C("mlx_qwen4"), d)
+        c = jsn(os.path.join(d, "config.json"))
+        ubah(c["text_config"])
+        with open(os.path.join(d, "config.json"), "w") as f:
+            json.dump(c, f)
+        return d
+    rc, out = jalan(q4_varian("q4_seed", lambda t: t.update(seed=7)), K("q4_seed.kisi4"))
+    cek("Qwen4 seed n-gram selain 1234: ditolak, tanpa keluaran (4.3.3)", rc == 1 and "1234" in out and
+        not os.path.exists(K("q4_seed.kisi4")), out)
+    rc, out = jalan(q4_varian("q4_silu", lambda t: t.update(output_gate_type="silu")), K("q4_silu.kisi4"))
+    k5 = m.buka_kisi(K("q4_silu.kisi4")) if rc == 0 else None
+    cek("Qwen4 output_gate_type silu: lulus, profil output_gate 0 (4.3.3)", k5 is not None and
+        k5.profile["output_gate"] == 0, out)
+    if k5 is not None:
+        k5.close()
+    rc, out = jalan(q4_varian("q4_tabel", lambda t: t.update(heads_per_ngram=3)), K("q4_tabel.kisi4"))
+    cek("Qwen4 tabel n-gram kurang: ditolak, tanpa keluaran", rc == 1 and "tabel n-gram" in out and
+        not os.path.exists(K("q4_tabel.kisi4")), out)
+    rc, out = jalan(C("mlx_qwen4"), K("q4_state.kisi4"), "--state", K("tidak_ada.json"))
+    cek("Qwen4 --state: ditolak sebelum menulis", rc == 2 and not os.path.exists(K("q4_state.kisi4")), out)
+
     # 9. bihaba-serve: state, uji diri, uji engine. Engine pengganti menulis state yang BENAR STRUKTURNYA (nilai nol);
     #    nilai asli dan cek kelas 1/3 hanya bisa diuji di Mac dengan bihaba-kisi (mac/bukti_serve.sh).
     asli = os.environ.get("BIHABA_SERVE_HOME") or os.path.expanduser("~/bihaba-serve")

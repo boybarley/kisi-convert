@@ -3,14 +3,32 @@
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25370995-111111?style=flat-square)](https://doi.org/10.5281/zenodo.25370995)
 
 One command to turn an outside model into the KISI format. In: a Hugging Face model folder (safetensors) or an MLX
-checkpoint. Out: a single, verified `.kisi4` file (KISI 4.3, specification 4.3.2). The specification is published at
-https://github.com/boybarley/kisi-format (doi:10.5281/zenodo.25334537).
+checkpoint. Out: a single, verified `.kisi4` file (KISI 4.3, specification 4.3.3). The specification is published at
+https://github.com/boybarley/kisi-format (doi:10.5281/zenodo.25334537 for the 4.3.2 text).
+
+## Install
+
+No package to install: it is a single script plus its `vendor/` folder, and plain conversion needs only Python 3.9+.
+
+```bash
+git clone https://github.com/boybarley/kisi-convert
+cd kisi-convert
+python3 kisi-convert --versi                 # prints the version: the install works
+python3 -m pip install numpy                 # optional: only for --presisi qN, --uji, --selftest and the tests
+```
+
+## Usage
 
 ```bash
 python3 kisi-convert lihat ~/model/Qwen3.5-0.8B                 # inspect: what is inside, supported or not
 python3 kisi-convert ~/model/Qwen3.5-0.8B qwen3.5-0.8b.kisi4    # convert + check
-python3 kisi-convert periksa qwen3.5-0.8b.kisi4                 # check an existing KISI file
+python3 kisi-convert periksa qwen3.5-0.8b.kisi4                 # check an existing KISI file, prints value_root
+
+# Qwen4 MoE from an MLX checkpoint, vision tower kept in the file
+python3 kisi-convert ~/models/Qwen4-35B-A3B-4bit Qwen4-35B-A3B-kisi-4bit.kisi4 --visi bawa
 ```
+
+The output file must not exist yet. Run it from the `kisi-convert` folder, or give the full path to the script.
 
 The command names and the tool's output are in Indonesian: `lihat` = inspect, `periksa` = check, `uji` = test.
 
@@ -19,10 +37,10 @@ The command names and the tool's output are in Indonesian: `lihat` = inspect, `p
 | Source | Model | Output precision |
 | :--- | :--- | :--- |
 | Hugging Face folder (`config.json` + `*.safetensors`) | Qwen3.5 (dense), Qwen3 dense | original (byte-identical) or QPACK 2, 3, 4, 5, 6, 8 bit |
-| MLX checkpoint (`mlx_lm.convert`, affine) | Qwen3.5, Qwen3.5-MoE, Qwen3 | same as the checkpoint (copied byte for byte) |
+| MLX checkpoint (`mlx_lm.convert`, affine) | Qwen3.5, Qwen3.5-MoE, Qwen4-MoE, Qwen3 | same as the checkpoint (copied byte for byte) |
 
-Not yet: GGUF; Hugging Face MoE folders (convert to MLX first, then use that MLX folder); architectures other than
-Qwen3 and Qwen3.5 (Llama, Gemma, Mistral, Qwen4, ...). `lihat` always gives the reason when a model is not supported.
+Not yet: GGUF; Hugging Face MoE folders (convert to MLX first, then use that MLX folder, also for Qwen4);
+architectures other than Qwen3, Qwen3.5 and Qwen4 (Llama, Gemma, Mistral, ...). `lihat` always gives the reason when a model is not supported.
 
 ## Runs on bihaba-serve
 
@@ -43,7 +61,8 @@ because the file is valid and other engines can use it. The rules follow the bih
 | head_dim other than 256 | not yet |
 | RoPE linear, or YaRN with `truncate` off (default RoPE and YaRN with `truncate` run) | not yet |
 | MoE without a shared expert, or without `norm_topk` | not yet |
-| Qwen4 extensions in profile family 3 (hc, PLE, n-gram, indexer, output gate) | not yet |
+| Qwen4-MoE from MLX 4 bit (profile family 3 with the Qwen4 extensions, kisi-format 4.3.3), bihaba-serve 1.9.6 or later | runs |
+| Qwen4 with PLE on more than one layer, `ngram_size` outside 2 … 8, or n-gram tables other than QPACK 4 bit group 64 | not yet |
 
 RoPE is read from the version 2 profile block; for version 1 profiles from the embedded `config.json`, as the engine
 does. In `lihat` the line applies to `--presisi asli`; after conversion it is computed from the written file. With
@@ -98,7 +117,7 @@ file.
 | :--- | :--- |
 | `--presisi asli\|q4\|q8\|...` | precision: `asli` (default) copies the weights as they are; `qN` quantizes to QPACK N bit (HF folders only) |
 | `--grup 32\|64\|128` | QPACK group size, default 64 |
-| `--profil 2\|1` | 2 (default) = KISI 4.3 (spec 4.3.2); 1 = KISI 4.2 for older readers |
+| `--profil 2\|1` | 2 (default) = KISI 4.3 (spec 4.3.3); 1 = KISI 4.2 for older readers |
 | `--visi buang\|bawa` | vision tower: `buang` (drop, default, because KISI engines are text-only today) or `bawa` (keep) |
 | `--nama`, `--pembuat`, `--kartu` | provenance card: name, author, card JSON |
 | `--mtp-dari HF_FOLDER` | (MLX) take the MTP head from the original HF folder, because mlx_lm drops it |
@@ -129,7 +148,7 @@ Exit codes: 0 pass, 1 failed or unsupported, 2 usage error (wrong option, output
 ## Tests
 
 ```bash
-python3 -I uji/uji_semua.py        # 80 checks on random mini models, about 1 minute, no downloads (7 state/self-test checks need bihaba-serve)
+python3 -I uji/uji_semua.py        # 90 checks on random mini models, about 1 minute, no downloads (7 state/self-test checks need bihaba-serve)
 python3 mac/bukti_serve.py         # on a Mac: proof of the five bihaba-serve features with Qwen3.5-0.8B; log in ~/models/kisi-convert-bukti/
 bash mac/uji_mac.sh                # on a Mac: mini tests + conversion of the real models present; log in ~/models/kisi-convert-uji/hasil_uji_mac.txt
 ```
@@ -140,7 +159,7 @@ bash mac/uji_mac.sh                # on a Mac: mini tests + conversion of the re
 | :--- | :--- |
 | `kisi-convert` | the command (a single Python file) |
 | `CHANGELOG.md` | changes per version (Indonesian) |
-| `vendor/` | converters, reference reader and numpy reference from kisi-format commit 1ec7d32, unmodified; origin and SHA-256 in `vendor/ASAL.txt` |
+| `vendor/` | converters, reference reader and numpy reference from kisi-format commit 0162723, unmodified; origin and SHA-256 in `vendor/ASAL.txt` |
 | `uji/` | mini model builder (`buat_contoh.py`, `contoh_spek.json`) and `uji_semua.py` |
 | `mac/uji_mac.sh` | Mac test with real models |
 | `mac/bukti_serve.py` | proof of the five bihaba-serve features on a Mac (single file, state, engine test, self-test, zero-copy) |
@@ -153,5 +172,5 @@ Converted models are shared at [huggingface.co/kisi-community](https://huggingfa
 
 If you use kisi-convert in research or a product, please cite it ([`CITATION.cff`](CITATION.cff)):
 
-> Boy Barley (2026). *kisi-convert: convert Hugging Face and MLX models to single, verified KISI files* (v0.3.2).
+> Boy Barley (2026). *kisi-convert: convert Hugging Face and MLX models to single, verified KISI files* (v0.4.0).
 > Zenodo. https://doi.org/10.5281/zenodo.25370995
