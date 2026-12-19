@@ -1,19 +1,19 @@
 Asal berkas vendor/ (disalin 18 Des 2026, tidak diubah)
 
 Repo   : https://github.com/boybarley/kisi-format
-Commit : 1e794b83981c32abce5b0b404a6d08efc8d23a28 (spesifikasi KISI 4.3.4)
+Commit : 8615794244f2bce15ff751e9291b5d12418d1c68 (spesifikasi KISI 4.3.4, konverter dengan praproses visi)
 DOI    : 10.5281/zenodo.25401295 (spesifikasi 4.3.4)
 Lisensi: kode Apache-2.0 (LICENSE dan NOTICE di akar paket ini; NOTICE kisi-format ikut dicatat di sana)
 
 Jalur di sini sama dengan jalur di repo, supaya jalur impor di dalam berkas tetap benar tanpa diubah.
 
 4ba5cd7f7224ed202799478fc4ee62ff8180f2708d7fc94d6cd553eddd1ee770  vendor/konverter/kisi_konversi.py  <- kisi-format/konverter/kisi_konversi.py
-111214ccb0c9b52ed965f2051022fb289a659c1b06fd05017b769e8618202e43  vendor/konverter/mlx_ke_kisi.py  <- kisi-format/konverter/mlx_ke_kisi.py
+5cfa9e64158c0e0608335f156ad8d6b5bef62942359f89c9ae39151b3cfcbb04  vendor/konverter/mlx_ke_kisi.py  <- kisi-format/konverter/mlx_ke_kisi.py
 7569ee547818bcfd0b46080f34ed66e6c13186118acc0e54d99a85efca02ec45  vendor/konverter/rope_kisi.py  <- kisi-format/konverter/rope_kisi.py
 bd09a7564e0f82c53c69fe9fd82401e83f7ee0e03cdb28485f36d40da08e05e8  vendor/ref/kisi_ref.py  <- kisi-format/ref/kisi_ref.py
 72a148580637b37af46ca72207f6691b5ce34faf6950f94d54c4b422685b3d92  vendor/ref/ed25519_ref.py  <- kisi-format/ref/ed25519_ref.py
 92e566254a350ba524342b9aa527a0e180884eb2884d6defc12ad60ba9f8d1aa  vendor/contoh/alat/ref_qwen35.py  <- kisi-format/contoh/alat/ref_qwen35.py
 6f09d408dbdeecbe96c5212ca3012f0e6179c3f2b99b640a139e8426c1c13290  vendor/contoh/alat/buat_emas_kisi.py  <- kisi-format/contoh/alat/buat_emas_kisi.py
 
-Cek ulang: git clone https://github.com/boybarley/kisi-format && git -C kisi-format checkout 1e794b8
+Cek ulang: git clone https://github.com/boybarley/kisi-format && git -C kisi-format checkout 8615794
 lalu bandingkan setiap berkas di atas dengan cmp atau sha256sum.

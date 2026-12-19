@@ -356,9 +356,16 @@ def main(argv):
             not any(n.endswith((".n1", ".n2")) or n == "norm_akhir" for n in nama), "")
         cek("Qwen4: baris Jalan di bihaba-serve tidak menolak ekstensi (mini: hanya head_dim 128)",
             "ekstensi Qwen4" not in out and "head_dim 128" in out, out)
+        cek("Qwen4 --visi bawa: preprocessor_config.json ikut tertanam (praproses gambar)",
+            "preprocessor_config.json" in k4.files, str(sorted(k4.files)))
         k4.close()
     rc, out = jalan(C("mlx_qwen4"), K("q4_buang.kisi4"))
     cek("Qwen4 --visi buang (bawaan): lulus, 6 tensor visi tidak ikut", rc == 0 and "visi 6 tensor" in out, out)
+    if rc == 0:
+        kb = m.buka_kisi(K("q4_buang.kisi4"))
+        cek("Qwen4 --visi buang: preprocessor_config.json tidak ikut", "preprocessor_config.json" not in kb.files,
+            str(sorted(kb.files)))
+        kb.close()
     def q4_varian(nama, ubah):
         d = K(nama)
         shutil.rmtree(d, ignore_errors=True)

@@ -1,5 +1,15 @@
 # Perubahan kisi-convert
 
+## 0.4.2 (19 Des 2026)
+
+- **Visi bisa dipakai dari berkas KISI.** Dengan `--visi bawa`, `preprocessor_config.json` dan
+  `video_preprocessor_config.json` ikut tertanam (vendor `mlx_ke_kisi.py` dari kisi-format, tanpa perubahan
+  spesifikasi), sehingga bihaba-serve menerima gambar dari berkas itu saja. Teks bantuan dan README tidak lagi menyebut
+  engine KISI teks saja.
+- Diuji di bihaba-serve pada Apple M1 Max (64 GB): dengan gambar dan prompt yang sama, `.kisi4` memberi token yang sama
+  dengan folder MLX-nya: Qwen3.8-27B 48/48, Qwen4-35B-A3B 48/48 (kernel yang sama di kedua jalur).
+- 2 cek baru (92 cek).
+
 ## 0.4.1 (19 Des 2026)
 
 Arsip Zenodo: https://doi.org/10.5281/zenodo.25401309

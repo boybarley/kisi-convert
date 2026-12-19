@@ -118,7 +118,7 @@ file.
 | `--presisi asli\|q4\|q8\|...` | precision: `asli` (default) copies the weights as they are; `qN` quantizes to QPACK N bit (HF folders only) |
 | `--grup 32\|64\|128` | QPACK group size, default 64 |
 | `--profil 2\|1` | 2 (default) = KISI 4.3 (spec 4.3.4); 1 = KISI 4.2 for older readers |
-| `--visi buang\|bawa` | vision tower: `buang` (drop, default, because KISI engines are text-only today) or `bawa` (keep) |
+| `--visi buang\|bawa` | vision tower: `buang` (drop, default) or `bawa` (keep, with `preprocessor_config.json`: bihaba-serve then accepts images from the file) |
 | `--nama`, `--pembuat`, `--kartu` | provenance card: name, author, card JSON |
 | `--mtp-dari HF_FOLDER` | (MLX) take the MTP head from the original HF folder, because mlx_lm drops it |
 | `--shard GB` | (MLX) split the payload into `*.kisi4s` files |
@@ -159,7 +159,7 @@ bash mac/uji_mac.sh                # on a Mac: mini tests + conversion of the re
 | :--- | :--- |
 | `kisi-convert` | the command (a single Python file) |
 | `CHANGELOG.md` | changes per version (Indonesian) |
-| `vendor/` | converters, reference reader and numpy reference from kisi-format commit 1e794b8, unmodified; origin and SHA-256 in `vendor/ASAL.txt` |
+| `vendor/` | converters, reference reader and numpy reference from kisi-format commit 8615794, unmodified; origin and SHA-256 in `vendor/ASAL.txt` |
 | `uji/` | mini model builder (`buat_contoh.py`, `contoh_spek.json`) and `uji_semua.py` |
 | `mac/uji_mac.sh` | Mac test with real models |
 | `mac/bukti_serve.py` | proof of the five bihaba-serve features on a Mac (single file, state, engine test, self-test, zero-copy) |
@@ -172,5 +172,5 @@ Converted models are shared at [huggingface.co/kisi-community](https://huggingfa
 
 If you use kisi-convert in research or a product, please cite it ([`CITATION.cff`](CITATION.cff)):
 
-> Boy Barley (2026). *kisi-convert: convert Hugging Face and MLX models to single, verified KISI files* (v0.4.1).
+> Boy Barley (2026). *kisi-convert: convert Hugging Face and MLX models to single, verified KISI files* (v0.4.2).
 > Zenodo. https://doi.org/10.5281/zenodo.25401309

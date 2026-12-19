@@ -3,7 +3,7 @@ Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-vendor/ berisi kode dari repo kisi-format (https://github.com/boybarley/kisi-format, commit 1e794b8,
+vendor/ berisi kode dari repo kisi-format (https://github.com/boybarley/kisi-format, commit 8615794,
 doi:10.5281/zenodo.25401295), Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh, Apache License 2.0.
 Asal dan SHA-256 tiap berkas ada di vendor/ASAL.txt.
 

@@ -16,7 +16,7 @@ Opsi konversi:
                                      (hanya untuk folder HF; folder MLX sudah terkuantisasi dan disalin apa adanya)
   --grup 32|64|128                   ukuran grup QPACK (bawaan 64)
   --profil 1|2                       2 (bawaan) = KISI 4.3 (spek 4.3.4); 1 = KISI 4.2 untuk pembaca lama
-  --visi buang|bawa                  menara visi ikut atau tidak (bawaan buang: engine KISI saat ini teks saja)
+  --visi buang|bawa                  menara visi ikut atau tidak (bawaan buang; bawa: bihaba-serve menerima gambar)
   --kartu kartu.json                 isian kartu asal-usul tambahan (menimpa isian otomatis)
   --nama NAMA, --pembuat TEKS        nama model dan pengemas di kartu asal-usul
   --mtp-dari FOLDER_HF               (MLX) ambil kepala MTP dari folder HF asli
@@ -50,9 +50,9 @@ import sys
 import tempfile
 import time
 
-VERSI = "0.4.1"
+VERSI = "0.4.2"
 SPEK_TEKS = "4.3.4"          # teks spek KISI 4.3 yang berlaku
-ASAL_VENDOR = "kisi-format 1e794b8"
+ASAL_VENDOR = "kisi-format 8615794"
 SINI = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
 for _d in ("ref", "konverter", os.path.join("contoh", "alat")):
     sys.path.insert(0, os.path.join(SINI, "vendor", _d))
