@@ -2,6 +2,8 @@
 
 ## 0.4.1 (19 Des 2026)
 
+Arsip Zenodo: https://doi.org/10.5281/zenodo.25401309
+
 - **Model 27B (Qwen3.5-27B dan turunannya) bisa dikonversi.** Pembaca referensi `vendor/ref/kisi_ref.py` disalin dari
   kisi-format commit `1e794b8` (spesifikasi 4.3.4): di berkas minor 3, `heads` tidak harus membagi `dim` (aturan H06,
   bagian 12). Sebelumnya konversi gagal dengan `H06: heads does not divide dim` (`dim` 5120, 24 head berukuran 256).
