@@ -2,6 +2,8 @@
 
 ## 0.4.2 (19 Des 2026)
 
+Arsip Zenodo: https://doi.org/10.5281/zenodo.25404008
+
 - **Visi bisa dipakai dari berkas KISI.** Dengan `--visi bawa`, `preprocessor_config.json` dan
   `video_preprocessor_config.json` ikut tertanam (vendor `mlx_ke_kisi.py` dari kisi-format, tanpa perubahan
   spesifikasi), sehingga bihaba-serve menerima gambar dari berkas itu saja. Teks bantuan dan README tidak lagi menyebut
