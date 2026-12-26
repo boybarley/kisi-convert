@@ -3,8 +3,8 @@ Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-vendor/ berisi kode dari repo kisi-format (https://github.com/boybarley/kisi-format, commit 8615794,
-doi:10.5281/zenodo.25401295), Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh, Apache License 2.0.
+vendor/ berisi kode dari repo kisi-format (https://github.com/boybarley/kisi-format, commit b27f1e3,
+spesifikasi 4.4.0, doi:10.5281/zenodo.25662249), Copyright 2026 Boy Barley, Bihaba — Team Pasai Aceh, Apache License 2.0.
 Asal dan SHA-256 tiap berkas ada di vendor/ASAL.txt.
 
 vendor/contoh/alat/ref_qwen35.py menerapkan ulang forward pass model teks Qwen3.5 dalam numpy. Rumusnya
@@ -15,7 +15,9 @@ team, Apache License 2.0.
 Karya pihak ketiga lain yang dirujuk (gagasan dan tata letak publik saja; tidak ada kode yang disalin):
   - safetensors — Apache License 2.0 (Hugging Face)
   - MLX, mlx-lm — MIT License (Apple); tata letak kuantisasi MLX dibaca dan ditulis sama byte
+  - mlx-vlm — MIT License; tata letak checkpoint Inkling 2 (nama tensor, nvfp4, weight_scale_2) dibaca sama byte
   - arsitektur model Qwen3 / Qwen3.5 — Apache License 2.0 (Alibaba Qwen team); tidak ada bobot yang dibawa
+  - arsitektur Inkling 2 — hanya tata letak publik checkpoint-nya; tidak ada bobot yang dibawa
 
 Model yang dikonversi dengan alat ini tetap berlisensi model asalnya. Alat ini tidak membawa bobot pihak
 ketiga; model mini di uji/ dibuat acak oleh uji/buat_contoh.py.

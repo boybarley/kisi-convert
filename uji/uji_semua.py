@@ -444,6 +444,47 @@ def main(argv):
         if st is not None:
             st.close()
 
+    # 8c. Inkling 2 (MLX, mlx-vlm): KISI 4.4 minor 4, profil keluarga 4, drafter tidak ditulis (spek 4.4 bagian 3.4)
+    rc, out = jalan("lihat", C("mlx_inkling"), "--json", K("ink.lihat.json"))
+    r = jsn(K("ink.lihat.json"))
+    cek("lihat mlx_inkling: didukung, Inkling 2, visi 2 tensor, drafter 4 tensor, Jalan di bihaba-serve ya",
+        rc == 0 and r["didukung"] and r["keluarga"] == "Inkling 2" and r["visi"] == 2 and r["drafter"] == 4 and
+        r["mode_kuantisasi"] == ["affine", "nvfp4"] and "Jalan di bihaba-serve: ya" in out, out)
+    rc, out = jalan(C("mlx_inkling"), K("ink.kisi4"), "--json", K("ink.json"))
+    j = jsn(K("ink.json")) if os.path.exists(K("ink.json")) else {}
+    n_sumber = 2 + 3 + 3 * (1 + 3 + 3) + 2           # emb, norm; lm_head x3; per lapis norm + q x3 + expert x3; visi
+    cek("Inkling: lulus, KISI 4.4.0 minor 4, semua %d tensor sumber selain drafter sama byte" % n_sumber,
+        rc == 0 and j.get("lulus") and j["keluaran"]["minor"] == 4 and j["keluaran"]["spek"] == "4.4.0" and
+        j["isi"]["tensor_byte_sama"] == n_sumber and "KISI 4.4.0 (minor 4)" in out, out)
+    cek("Inkling: drafter blok tidak ikut, disebut di ringkasan", "drafter blok (KISI 4.4 bagian 3.4) 4 tensor" in out, out)
+    if rc == 0:
+        ki = m.buka_kisi(K("ink.kisi4"))
+        p = ki.profile
+        g = ki.tensors.get("L0.mlp.switch_mlp.gate_proj", {})
+        cek("Inkling: profil keluarga 4 dari config (lapis, loop, jendela, EOS, sampling)",
+            p["family"] == "inkling2_loop" and p["local_layers"] == [0, 2] and p["window"] == 16 and
+            (p["loop_start"], p["loop_end"], p["loop_passes"], p["loop_gate_rank"]) == (1, 2, 3, 8) and
+            p.get("eos_ids") == [2, 3] and abs(p.get("temperature", 0) - 0.7) < 1e-6, str(p))
+        cek("Inkling: expert nvfp4 dengan weight_scale_2 sebagai skala global",
+            g.get("dtype") == "QPACK" and g.get("qbits") == 4 and g.get("qgroup") == 16 and
+            "L0.mlp.switch_mlp.gate_proj.weight_scale_2" in ki.tensors, str(g))
+        cek("Inkling: config, preprocessor_config dan templat chat tertanam",
+            {"config.json", "preprocessor_config.json", "chat_template.jinja"} <= set(ki.files), str(sorted(ki.files)))
+        cek("Inkling: tensor >= 16 KiB rata 16 KiB (dimuat tanpa salinan)", not m.cek_rata(ki) and
+            any(t["bytes"] >= 16384 for t in ki.tensors.values()), str(m.cek_rata(ki)))
+        prov = ki.provenance or {}
+        cek("Inkling: kartu asal-usul memakai lisensi README dan mencatat drafter",
+            prov.get("license") == "apache-2.0" and "drafter" in str((prov.get("profile_v2") or {}).get("mtp_dropped")),
+            str(prov)[:300])
+        ki.close()
+    rc, out = jalan("periksa", K("ink.kisi4"))
+    cek("periksa Inkling: lulus, KISI 4.4.0, Jalan di bihaba-serve ya",
+        rc == 0 and "KISI 4.4.0 (minor 4" in out and "Jalan di bihaba-serve: ya" in out, out)
+    for arg, nm in ((["--visi", "buang"], "--visi buang"), (["--profil", "1"], "--profil 1"),
+                    (["--mtp-dari", C("hf_mtp_untuk_mlx")], "--mtp-dari")):
+        rc, out = jalan(C("mlx_inkling"), K("ink_x.kisi4"), *arg)
+        cek("Inkling %s: ditolak sebelum menulis, kode 2" % nm, rc == 2 and not os.path.exists(K("ink_x.kisi4")), out)
+
     sisa_tmp = glob.glob(os.path.join(k, ".kisi-convert-*"))
     cek("tidak ada folder sementara tertinggal", not sisa_tmp, str(sisa_tmp))
 

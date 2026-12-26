@@ -8,14 +8,17 @@
     kisi-convert periksa BERKAS.kisi4                 cek berkas KISI yang sudah ada
     kisi-convert uji     SUMBER BERKAS.kisi4          bandingkan logit sumber dan berkas KISI (Qwen3.5, numpy)
 
-SUMBER: folder Hugging Face (config.json + *.safetensors; Qwen3.5 dan Qwen3 padat) atau folder MLX (mlx_lm,
-terkuantisasi; Qwen3.5, Qwen3.5-MoE, Qwen4-MoE, Qwen3). GGUF belum.
+SUMBER: folder Hugging Face (config.json + *.safetensors; Qwen3.5 dan Qwen3 padat) atau folder MLX (mlx_lm / mlx-vlm,
+terkuantisasi; Qwen3.5, Qwen3.5-MoE, Qwen4-MoE, Qwen3, Inkling 2). GGUF belum. Inkling 2 (inkling2_loop) menjadi
+KISI 4.4 (minor 4, profil keluarga 4): bobot affine dan nvfp4 disalin byte demi byte, menara visi selalu ikut, dan
+drafter blok di checkpoint tidak ditulis (KISI 4.4 bagian 3.4); --visi, --mtp-dari dan --profil tidak berlaku.
 
 Opsi konversi:
   --presisi asli|q2|q3|q4|q5|q6|q8   asli (bawaan) = bobot disalin byte demi byte; qN = kuantisasi QPACK N bit
                                      (hanya untuk folder HF; folder MLX sudah terkuantisasi dan disalin apa adanya)
   --grup 32|64|128                   ukuran grup QPACK (bawaan 64)
-  --profil 1|2                       2 (bawaan) = KISI 4.3 (spek 4.3.4); 1 = KISI 4.2 untuk pembaca lama
+  --profil 1|2                       2 (bawaan) = KISI 4.3 (spek 4.3.4); 1 = KISI 4.2 untuk pembaca lama. Inkling 2
+                                     selalu KISI 4.4 (spek 4.4.0)
   --visi buang|bawa                  menara visi ikut atau tidak (bawaan buang; bawa: bihaba-serve menerima gambar)
   --kartu kartu.json                 isian kartu asal-usul tambahan (menimpa isian otomatis)
   --nama NAMA, --pembuat TEKS        nama model dan pengemas di kartu asal-usul
@@ -50,9 +53,10 @@ import sys
 import tempfile
 import time
 
-VERSI = "0.4.2"
-SPEK_TEKS = "4.3.4"          # teks spek KISI 4.3 yang berlaku
-ASAL_VENDOR = "kisi-format 8615794"
+VERSI = "0.5.0"
+SPEK_TEKS = "4.3.4"          # teks spek KISI 4.3 yang berlaku (minor 3)
+SPEK_44 = "4.4.0"            # teks spek KISI 4.4 (minor 4: Inkling 2)
+ASAL_VENDOR = "kisi-format b27f1e3"
 SINI = os.path.dirname(os.path.abspath(os.path.realpath(__file__)))
 for _d in ("ref", "konverter", os.path.join("contoh", "alat")):
     sys.path.insert(0, os.path.join(SINI, "vendor", _d))
@@ -208,6 +212,8 @@ def lihat(sumber):
                           if os.path.isfile(os.path.join(sumber, n))])
     if mlx:
         r["kuantisasi"] = {"bits": bits, "grup": int(q.get("group_size", 0)) if isinstance(q, dict) else 0}
+    if mlx and cfg.get("model_type") == "inkling2_loop":
+        return _lihat_inkling(r, cfg, tensors)
     try:
         if mlx:
             ok = mt.startswith(("qwen3_5", "qwen4_moe")) or mt == "qwen3"
@@ -252,12 +258,13 @@ def cetak_lihat(r):
         return
     jenis = "folder Hugging Face (safetensors)" if r["jenis"] == "hf" else \
         "checkpoint MLX %d bit, grup %d" % (r["kuantisasi"]["bits"], r["kuantisasi"]["grup"])
-    print("Jenis    : %s, model_type %s" % (jenis, r["model_type"] or "?"))
+    print("Jenis    : %s, model_type %s" % (jenis, r.get("model_type") or "?"))
     print("Isi      : %s parameter, %d tensor (%s), %s dalam %d berkas" % (
         juta(r["parameter"]), r["tensor"], ", ".join("%s %d" % kv for kv in sorted(r["dtype"].items())),
         ukuran(r["ukuran_byte"]), r["shard"]))
-    print("Tambahan : MTP %d tensor, visi %d tensor; ikut disimpan: %s" % (
-        r["mtp"], r["visi"], ", ".join(r["berkas_ikut"]) or "-"))
+    print("Tambahan : MTP %d tensor, visi %d tensor%s; ikut disimpan: %s" % (
+        r["mtp"], r["visi"], ", drafter blok %d tensor (tidak ditulis, KISI 4.4 bagian 3.4)" % r["drafter"]
+        if r.get("drafter") else "", ", ".join(r["berkas_ikut"]) or "-"))
     if r.get("lisensi"):
         print("Lisensi  : %s (dari %s)" % (r["lisensi"], r["lisensi_asal"]))
     elif r.get("lisensi_asal"):
@@ -283,6 +290,24 @@ SERVE_DTYPE_MATRIKS = ("BF16", "Q8_0", "QPACK")
 
 
 SERVE_HEAD_DIM = 256
+def _lihat_inkling(r, cfg, tensors):
+    """Inkling 2 (inkling2_loop, mlx-vlm): profil keluarga 4 KISI 4.4. Nama dan pendamping dari mlx_ke_kisi."""
+    from mlx_ke_kisi import _ink_nama
+    r.update(model_type="inkling2_loop", moe=True)
+    try:
+        drafter = [n for n in tensors if _ink_nama(n) is None]
+        q = cfg.get("quantization") or cfg.get("quantization_config") or {}
+        mode = sorted({str((q.get(n[:-len(".weight")]) if isinstance(q.get(n[:-len(".weight")]), dict) else q)
+                           .get("mode", q.get("mode", "affine")))
+                       for n, (dt, _) in tensors.items() if dt == "U32" and n.endswith(".weight")})
+        r["mtp"] = 0
+        r.update(didukung=True, keluarga="Inkling 2", drafter=len(drafter), mode_kuantisasi=mode,
+                 bihaba_serve={"jalan": True, "alasan": [], "untuk": "--presisi asli"})
+    except Gagal as e:
+        r["alasan"] = str(e)
+    return r
+
+
 EKSTENSI_QWEN4 = (("hc_count", "hc"), ("ple_dim", "PLE"), ("ngram_size", "n-gram"), ("ix_heads", "indexer"),
                   ("output_gate", "output gate"))
 
@@ -293,6 +318,8 @@ def jalan_di_serve(keluarga, tensor, shard=0, fitur=None):
     bihaba-serve, 17 dan 18 Des 2026."""
     alasan = []
     fitur = fitur or {}
+    if keluarga in (4, "inkling2_loop"):            # engine bihaba-inkling (bihaba-serve 1.10.0)
+        return ["model ber-shard belum didukung"] if shard else []
     if keluarga not in SERVE_KELUARGA:
         alasan.append("profil family %s belum didukung, hanya 1 dan 3"
                       % {"qwen3": 2}.get(keluarga, keluarga))
@@ -635,6 +662,41 @@ def cek_berkas_ikut(k, folder, daftar):
     return hasil, masalah
 
 
+def cek_mlx_inkling(k, folder):
+    """Inkling 2: setiap tensor MLX selain drafter ada di KISI dengan byte yang sama (nama 4.4 bagian 3.4)."""
+    from mlx_ke_kisi import Sumber, _ink_nama
+    src = Sumber(folder)
+    sama, masalah, dipakai, drafter = 0, [], set(), 0
+    for nama, (dt, bentuk, mv, _) in sorted(src.peta.items()):
+        r = _ink_nama(nama)
+        if r is None:
+            drafter += 1
+            continue
+        nk = r[0] + ("." + r[2] if r[2] else "")
+        if nk not in k.tensors:
+            masalah.append("tensor sumber hilang di KISI: %s -> %s" % (nama, nk))
+            continue
+        dipakai.add(nk)
+        if _sha(mv) == _sha(bytes(k.raw(nk))):
+            sama += 1
+        else:
+            masalah.append("byte beda dengan sumber: %s -> %s" % (nama, nk))
+    src.tutup()
+    masalah += ["tensor KISI tanpa sumber: %s" % n for n in sorted(set(k.tensors) - dipakai)]
+    tidak = {"drafter blok (KISI 4.4 bagian 3.4)": drafter} if drafter else {}
+    return {"tensor_byte_sama": sama, "tidak_ikut": tidak}, masalah
+
+
+def cek_rata(k):
+    """Tensor >= 16 KiB pada offset kelipatan 16 KiB (rekomendasi penulis 4.4 bagian 6): engine memetakan tanpa salin."""
+    tidak = [n for n, t in k.tensors.items() if t.get("bytes", 0) >= 16384 and t.get("offset", 0) % 16384]
+    return ["tensor >= 16 KiB tidak rata 16 KiB: %s" % ", ".join(sorted(tidak)[:5])] if tidak else []
+
+
+def spek_minor(minor):
+    return {4: SPEK_44, 3: SPEK_TEKS}.get(minor, "4.2")
+
+
 def ringkas_kisi(k, path):
     dt = {}
     for t in k.tensors.values():
@@ -642,7 +704,7 @@ def ringkas_kisi(k, path):
     prof = k.profile or {}
     total = os.path.getsize(path) + sum(os.path.getsize(os.path.join(os.path.dirname(os.path.abspath(path)), s))
                                         for s in _nama_shard(k))
-    return {"berkas": os.path.abspath(path), "minor": k.minor, "spek": SPEK_TEKS if k.minor >= 3 else "4.2",
+    return {"berkas": os.path.abspath(path), "minor": k.minor, "spek": spek_minor(k.minor),
             "profil_versi": prof.get("version"), "keluarga": prof.get("family"), "tensor": len(k.tensors),
             "dtype": dt, "ukuran_byte": total, "shard": len(_nama_shard(k)),
             "akar": getattr(k, "root", None).hex() if isinstance(getattr(k, "root", None), (bytes, bytearray))
@@ -661,7 +723,7 @@ def _nama_shard(k):
 
 
 def buka_kisi(path):
-    return kisi_ref.Kisi(path, reader_minor=3)
+    return kisi_ref.Kisi(path, reader_minor=4)
 
 
 # ----------------------------------------------------------------------------- perintah: periksa
@@ -730,6 +792,15 @@ def perintah_konversi(sumber, keluar, a):
         cetak_lihat(r)
         return 1
     presisi, profil, visi = a["presisi"], a["profil"], a["visi"]
+    ink = r.get("keluarga") == "Inkling 2"
+    if ink:
+        if a.get("visi_diberi") and visi != "bawa":
+            raise Salah("Inkling 2: menara visi selalu ikut (KISI 4.4 bagian 3.4); --visi buang tidak berlaku")
+        if a.get("mtp_dari") or a.get("profil_diberi"):
+            raise Salah("Inkling 2: --mtp-dari dan --profil tidak berlaku; drafter tidak ditulis dan berkasnya KISI 4.4")
+        if a.get("state") or a.get("selftest"):
+            raise Salah("Inkling 2: --state dan --selftest belum didukung")
+        visi = "bawa"
     if r["jenis"] == "mlx" and presisi != "asli":
         raise Salah("sumber MLX sudah terkuantisasi %d bit dan disalin apa adanya; --presisi %s hanya untuk folder HF"
                     % (r["kuantisasi"]["bits"], presisi))
@@ -763,7 +834,7 @@ def perintah_konversi(sumber, keluar, a):
         print("kisi-convert %s: %s -> %s" % (VERSI, r["sumber"], os.path.abspath(keluar)))
         print("  sumber %s %s, %s parameter; presisi %s, KISI %s, visi %s" % (
             "MLX" if r["jenis"] == "mlx" else "HF", r["keluarga"], juta(r["parameter"]), presisi,
-            SPEK_TEKS if profil == 2 else "4.2", visi if r["visi"] else "tidak ada"))
+            SPEK_44 if ink else SPEK_TEKS if profil == 2 else "4.2", visi if r["visi"] else "tidak ada"))
         t1 = time.time()
 
         def tulis(tujuan, tambah=None):
@@ -804,11 +875,15 @@ def perintah_konversi(sumber, keluar, a):
         if r["jenis"] == "hf":
             isi, m = cek_hf(k, sumber, presisi)
             daftar = BERKAS_IKUT
+        elif ink:
+            isi, m = cek_mlx_inkling(k, sumber)
+            from mlx_ke_kisi import BERKAS_IKUT_MLX, BERKAS_VISI
+            daftar = BERKAS_IKUT_MLX + BERKAS_VISI + ("processor_config.json",)
         else:
             isi, m = cek_mlx(k, sumber, a.get("mtp_dari"))
             from mlx_ke_kisi import BERKAS_IKUT_MLX
             daftar = BERKAS_IKUT_MLX
-        masalah += m
+        masalah += m + cek_rata(k)
         ikut, m = cek_berkas_ikut(k, sumber, daftar)
         masalah += m
         ring = ringkas_kisi(k, jalur_tmp)
@@ -876,7 +951,7 @@ def perintah_konversi(sumber, keluar, a):
               % (st["nama"], st["token"], ukuran(st["byte"])))
     if hasil.get("selftest"):
         print("  uji diri tertanam: %s" % hasil["selftest"])
-    print("  satu berkas: tokenizer dan templat chat %s; semua tensor rata 64 byte (dimuat tanpa salinan)"
+    print("  satu berkas: tokenizer dan templat chat %s; tensor >= 16 KiB rata 16 KiB, sisanya 64 byte (dimuat tanpa salinan)"
           % ("tertanam" if hasil["berkas_ikut"] and "tokenizer.json" in hasil["berkas_ikut"] else "TIDAK tertanam"))
     hasil["lulus"] = True
     hasil["detik"] = round(time.time() - t0, 2)
@@ -1287,6 +1362,7 @@ def urai(argv):
             if i + 1 >= len(argv):
                 raise Salah("%s butuh nilai" % x)
             a[x[2:].replace("-", "_")] = argv[i + 1]
+            a[x[2:].replace("-", "_") + "_diberi"] = True
             i += 2
         elif x in bendera:
             a[x[2:]] = True
@@ -1332,8 +1408,8 @@ def main(argv):
         print(__doc__)
         return 0 if len(argv) >= 2 else 2
     if argv[1] in ("--versi", "--version"):
-        print("kisi-convert %s (spek KISI %s; vendor dari %s: kisi_konversi 0.5, mlx_ke_kisi 0.4, kisi_ref)" % (
-            VERSI, SPEK_TEKS, ASAL_VENDOR))
+        print("kisi-convert %s (spek KISI %s dan %s; vendor dari %s: kisi_konversi 0.5, mlx_ke_kisi 0.5.2, kisi_ref)" % (
+            VERSI, SPEK_TEKS, SPEK_44, ASAL_VENDOR))
         return 0
     try:
         pos, a = urai(argv[1:])

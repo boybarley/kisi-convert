@@ -1,5 +1,23 @@
 # Perubahan kisi-convert
 
+## 0.5.0 (27 Des 2026)
+
+- **Inkling 2 menjadi satu berkas KISI 4.4.** Checkpoint MLX `inkling2_loop` (mlx-vlm) ditulis sebagai KISI minor 4
+  dengan profil keluarga 4 (spesifikasi 4.4.0): bobot affine dan nvfp4 beserta `weight_scale_2` disalin byte demi
+  byte, menara visi selalu ikut bersama `preprocessor_config.json` atau `processor_config.json`. Drafter blok di
+  checkpoint tidak ditulis karena belum ada implementasi rujukan (KISI 4.4 bagian 3.4), dan dicatat di kartu
+  asal-usul. `lihat` menyebutnya, cek sesudah konversi memastikan setiap tensor lain sama byte dengan sumbernya, dan
+  `--visi buang`, `--profil`, `--mtp-dari`, `--state` serta `--selftest` ditolak sebelum menulis.
+- Vendor dari kisi-format `b27f1e3` (spesifikasi 4.4.0): pembaca referensi membaca minor 4, dan `mlx_ke_kisi.py`
+  0.5.2 menaruh setiap tensor 16 KiB ke atas pada batas 16 KiB untuk semua keluarga (rekomendasi penulis 4.4), supaya
+  engine memetakannya tanpa salin. Cek sesudah konversi kini memeriksa itu juga. Isi dan nilai berkas Qwen tidak
+  berubah; hanya letak tensor di dalam berkas.
+- `periksa` dan ringkasan menyebut versi spesifikasi per minor: 4.2, 4.3.4 atau 4.4.0.
+- Diuji di bihaba-serve 1.10.0 pada Apple M1 Max (64 GB): Inkling 2 Mini 4-bit, 1855 tensor; dari `.kisi4` 64/64 token
+  greedy sama dengan folder MLX-nya pada empat prompt (prosa, chat, kode, gambar) dengan keadaan engine identik byte,
+  dimuat 0,2 s dibanding 2,2 s tanpa menyalin bobot.
+- Model mini Inkling 2 dan 12 cek baru.
+
 ## 0.4.2 (19 Des 2026)
 
 Arsip Zenodo: https://doi.org/10.5281/zenodo.25404008

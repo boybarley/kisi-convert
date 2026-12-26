@@ -3,8 +3,9 @@
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25404008-111111?style=flat-square)](https://doi.org/10.5281/zenodo.25404008)
 
 One command to turn an outside model into the KISI format. In: a Hugging Face model folder (safetensors) or an MLX
-checkpoint. Out: a single, verified `.kisi4` file (KISI 4.3, specification 4.3.4). The specification is published at
-https://github.com/boybarley/kisi-format (doi:10.5281/zenodo.25401295).
+checkpoint. Out: a single, verified `.kisi4` file: KISI 4.3 (specification 4.3.4), or KISI 4.4 (specification 4.4.0)
+for Inkling 2. The specification is published at https://github.com/boybarley/kisi-format (4.4.0: doi:10.5281/zenodo.25662249;
+4.3.4: doi:10.5281/zenodo.25401295).
 
 ## Install
 
@@ -26,6 +27,9 @@ python3 kisi-convert periksa qwen3.5-0.8b.kisi4                 # check an exist
 
 # Qwen4 MoE from an MLX checkpoint, vision tower kept in the file
 python3 kisi-convert ~/models/Qwen4-35B-A3B-4bit Qwen4-35B-A3B-kisi-4bit.kisi4 --visi bawa
+
+# Inkling 2 from an MLX checkpoint (mlx-vlm): KISI 4.4, vision always kept, block drafter not written
+python3 kisi-convert ~/models/Inkling-2-Mini-MLX-4bit Inkling-2-Mini-kisi-4bit.kisi4
 ```
 
 The output file must not exist yet. Run it from the `kisi-convert` folder, or give the full path to the script.
@@ -38,6 +42,12 @@ The command names and the tool's output are in Indonesian: `lihat` = inspect, `p
 | :--- | :--- | :--- |
 | Hugging Face folder (`config.json` + `*.safetensors`) | Qwen3.5 (dense), Qwen3 dense | original (byte-identical) or QPACK 2, 3, 4, 5, 6, 8 bit |
 | MLX checkpoint (`mlx_lm.convert`, affine) | Qwen3.5, Qwen3.5-MoE, Qwen4-MoE, Qwen3 | same as the checkpoint (copied byte for byte) |
+| MLX checkpoint (mlx-vlm, affine and nvfp4) | Inkling 2 (`inkling2_loop`), as KISI 4.4 profile family 4 | same as the checkpoint (copied byte for byte) |
+
+Inkling 2: the vision tower is always kept, and the block drafter in the checkpoint (`layers.*`, `markov_head.*`,
+`mask_embed`, `fuse_weight`, `norm.weight`) is not written, because no reference implementation computes it (KISI 4.4
+section 3.4); the provenance card records it. `--visi`, `--profil`, `--mtp-dari`, `--state` and `--selftest` do not
+apply.
 
 Not yet: GGUF; Hugging Face MoE folders (convert to MLX first, then use that MLX folder, also for Qwen4);
 architectures other than Qwen3, Qwen3.5 and Qwen4 (Llama, Gemma, Mistral, ...). `lihat` always gives the reason when a model is not supported.
@@ -53,6 +63,7 @@ because the file is valid and other engines can use it. The rules follow the bih
 | kisi-convert output | bihaba-kisi |
 | :--- | :--- |
 | Qwen3.5 and Qwen3.5-MoE: HF BF16 original, HF q2/q3/q4/q8 group 32/64, MLX 2/3/4/8 bit | runs |
+| Inkling 2 (profile family 4), not sharded | runs (engine `bihaba-inkling`, bihaba-serve 1.10.0) |
 | Qwen3 dense (profile family 2) | not yet |
 | `--presisi q5`, `q6` | not yet |
 | `--grup 128` | not yet |
@@ -117,7 +128,7 @@ file.
 | :--- | :--- |
 | `--presisi asli\|q4\|q8\|...` | precision: `asli` (default) copies the weights as they are; `qN` quantizes to QPACK N bit (HF folders only) |
 | `--grup 32\|64\|128` | QPACK group size, default 64 |
-| `--profil 2\|1` | 2 (default) = KISI 4.3 (spec 4.3.4); 1 = KISI 4.2 for older readers |
+| `--profil 2\|1` | 2 (default) = KISI 4.3 (spec 4.3.4); 1 = KISI 4.2 for older readers. Inkling 2 is always KISI 4.4 |
 | `--visi buang\|bawa` | vision tower: `buang` (drop, default) or `bawa` (keep, with `preprocessor_config.json`: bihaba-serve then accepts images from the file) |
 | `--nama`, `--pembuat`, `--kartu` | provenance card: name, author, card JSON |
 | `--mtp-dari HF_FOLDER` | (MLX) take the MTP head from the original HF folder, because mlx_lm drops it |
@@ -148,7 +159,7 @@ Exit codes: 0 pass, 1 failed or unsupported, 2 usage error (wrong option, output
 ## Tests
 
 ```bash
-python3 -I uji/uji_semua.py        # 90 checks on random mini models, about 1 minute, no downloads (7 state/self-test checks need bihaba-serve)
+python3 -I uji/uji_semua.py        # about 100 checks on random mini models, about 1 minute, no downloads (6 state/self-test checks need bihaba-serve)
 python3 mac/bukti_serve.py         # on a Mac: proof of the five bihaba-serve features with Qwen3.5-0.8B; log in ~/models/kisi-convert-bukti/
 bash mac/uji_mac.sh                # on a Mac: mini tests + conversion of the real models present; log in ~/models/kisi-convert-uji/hasil_uji_mac.txt
 ```
@@ -159,7 +170,7 @@ bash mac/uji_mac.sh                # on a Mac: mini tests + conversion of the re
 | :--- | :--- |
 | `kisi-convert` | the command (a single Python file) |
 | `CHANGELOG.md` | changes per version (Indonesian) |
-| `vendor/` | converters, reference reader and numpy reference from kisi-format commit 8615794, unmodified; origin and SHA-256 in `vendor/ASAL.txt` |
+| `vendor/` | converters, reference reader and numpy reference from kisi-format commit b27f1e3 (specification 4.4.0), unmodified; origin and SHA-256 in `vendor/ASAL.txt` |
 | `uji/` | mini model builder (`buat_contoh.py`, `contoh_spek.json`) and `uji_semua.py` |
 | `mac/uji_mac.sh` | Mac test with real models |
 | `mac/bukti_serve.py` | proof of the five bihaba-serve features on a Mac (single file, state, engine test, self-test, zero-copy) |
