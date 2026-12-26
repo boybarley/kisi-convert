@@ -16,7 +16,7 @@ authors:
 repository-code: "https://github.com/boybarley/kisi-convert"
 url: "https://huggingface.co/kisi-community"
 license: Apache-2.0
-doi: 10.5281/zenodo.25404008   # Zenodo archive of v0.4.2
+doi: 10.5281/zenodo.25662735   # Zenodo archive of v0.5.0
 version: "0.5.0"
 date-released: "2026-12-27"
 keywords:

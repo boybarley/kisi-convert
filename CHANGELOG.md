@@ -2,6 +2,8 @@
 
 ## 0.5.0 (27 Des 2026)
 
+Arsip Zenodo: https://doi.org/10.5281/zenodo.25662735
+
 - **Inkling 2 menjadi satu berkas KISI 4.4.** Checkpoint MLX `inkling2_loop` (mlx-vlm) ditulis sebagai KISI minor 4
   dengan profil keluarga 4 (spesifikasi 4.4.0): bobot affine dan nvfp4 beserta `weight_scale_2` disalin byte demi
   byte, menara visi selalu ikut bersama `preprocessor_config.json` atau `processor_config.json`. Drafter blok di
